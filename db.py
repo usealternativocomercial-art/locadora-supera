@@ -1,0 +1,398 @@
+"""Persistência e regras de negócio do Sistema de Locação de Motos V1."""
+from __future__ import annotations
+import contextlib
+import datetime as dt
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import sqlite3
+import time
+from decimal import Decimal, ROUND_HALF_UP
+from calendar import monthrange
+
+class ErroValidacao(Exception):
+    pass
+
+def caixa(v):
+    return str(v or '').strip().upper()
+
+def digitos(v):
+    return re.sub(r'\D', '', str(v or ''))
+
+def placa_normalizada(v):
+    return re.sub(r'[^A-Z0-9]', '', caixa(v))
+
+def centavos(v):
+    return int((Decimal(str(v)) * 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+
+def moeda(v):
+    return 'R$ ' + f'{(v or 0) / 100:,.2f}'.replace(',', 'X').replace('.', ',').replace('X', '.')
+
+def br(v):
+    if not v:
+        return ''
+    return dt.date.fromisoformat(str(v)[:10]).strftime('%d/%m/%Y')
+
+def hoje():
+    from zoneinfo import ZoneInfo
+    return dt.datetime.now(ZoneInfo('America/Sao_Paulo')).date()
+
+def data_periodo(data, modalidade, n):
+    if modalidade == 'DIÁRIA':
+        return data + dt.timedelta(days=n)
+    if modalidade == 'SEMANAL':
+        return data + dt.timedelta(weeks=n)
+    if modalidade != 'MENSAL':
+        raise ErroValidacao('MODALIDADE INVÁLIDA.')
+    ano, mes0 = divmod(data.year * 12 + data.month - 1 + n, 12)
+    mes = mes0 + 1
+    return dt.date(ano, mes, min(data.day, monthrange(ano, mes)[1]))
+
+def senha_hash(senha):
+    salt = secrets.token_bytes(16)
+    valor = hashlib.pbkdf2_hmac('sha256', senha.encode(), salt, 600_000)
+    return f'pbkdf2_sha256$600000${salt.hex()}${valor.hex()}'
+
+def senha_confere(senha, salva):
+    try:
+        algoritmo, n, salt, hash_salvo = salva.split('$')
+        if algoritmo != 'pbkdf2_sha256':
+            return False
+        valor = hashlib.pbkdf2_hmac('sha256', senha.encode(), bytes.fromhex(salt), int(n))
+        return hmac.compare_digest(valor.hex(), hash_salvo)
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+class Database:
+    def __init__(self, url=None):
+        self.url = url or 'sqlite:///locadora.db'
+        self.pg = self.url.startswith(('postgresql://', 'postgres://'))
+        if not self.pg and not self.url.startswith('sqlite:///'):
+            raise ErroValidacao('DATABASE_URL NÃO RECONHECIDA.')
+        self.path = self.url.removeprefix('sqlite:///') if not self.pg else None
+
+    @contextlib.contextmanager
+    def con(self, write=False):
+        if self.pg:
+            import psycopg
+            from psycopg.rows import dict_row
+            conn = psycopg.connect(self.url, row_factory=dict_row, connect_timeout=12)
+        else:
+            conn = sqlite3.connect(self.path, timeout=15)
+            conn.row_factory = sqlite3.Row
+            conn.execute('PRAGMA foreign_keys = ON')
+            conn.execute('PRAGMA busy_timeout=15000')
+            if write:
+                conn.execute('BEGIN IMMEDIATE')
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def q(self, con, sql, args=()):
+        return con.execute(sql.replace('?', '%s') if self.pg else sql, args)
+
+    def rows(self, con, sql, args=()):
+        return [dict(x) for x in self.q(con, sql, args).fetchall()]
+
+    def one(self, con, sql, args=()):
+        r = self.q(con, sql, args).fetchone()
+        return dict(r) if r is not None else None
+
+    def read(self, sql, args=()):
+        with self.con() as c:
+            return self.rows(c, sql, args)
+
+    def first(self, sql, args=()):
+        with self.con() as c:
+            return self.one(c, sql, args)
+
+    def insert(self, con, tabela, dados):
+        colunas = ','.join(dados)
+        qs = ','.join('?' for _ in dados)
+        row = self.q(con, f'INSERT INTO {tabela} ({colunas}) VALUES ({qs}) RETURNING id', tuple(dados.values())).fetchone()
+        return int(row['id'])
+
+    def update(self, con, tabela, id_, dados):
+        self.q(con, f'UPDATE {tabela} SET ' + ','.join(k+'=?' for k in dados) + ' WHERE id=?', (*dados.values(), id_))
+
+    def lock(self, con, tabela, id_):
+        return self.one(con, f'SELECT * FROM {tabela} WHERE id=?' + (' FOR UPDATE' if self.pg else ''), (id_,))
+
+    def audit(self, con, usuario, acao, detalhe):
+        self.insert(con, 'auditoria', dict(usuario=usuario, acao=acao, detalhe=detalhe, criado_em=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')))
+
+    def iniciar(self):
+        pk = 'BIGSERIAL PRIMARY KEY' if self.pg else 'INTEGER PRIMARY KEY AUTOINCREMENT'
+        fk = 'BIGINT' if self.pg else 'INTEGER'
+        schema = [
+          f'''CREATE TABLE IF NOT EXISTS usuarios (id {pk}, usuario TEXT NOT NULL UNIQUE, nome TEXT NOT NULL, senha TEXT NOT NULL, perfil TEXT NOT NULL CHECK(perfil IN ('ADMINISTRADOR','OPERADOR')), ativo INTEGER NOT NULL DEFAULT 1, falhas_login INTEGER NOT NULL DEFAULT 0, bloqueado_ate BIGINT NOT NULL DEFAULT 0)''',
+          f'''CREATE TABLE IF NOT EXISTS clientes (id {pk}, nome TEXT NOT NULL, cpf TEXT NOT NULL UNIQUE, telefone TEXT NOT NULL, email TEXT, endereco TEXT, cnh TEXT, validade_cnh TEXT, observacoes TEXT, ativo INTEGER NOT NULL DEFAULT 1)''',
+          f'''CREATE TABLE IF NOT EXISTS motos (id {pk}, placa TEXT NOT NULL UNIQUE, marca TEXT NOT NULL, modelo TEXT NOT NULL, ano INTEGER NOT NULL, cor TEXT, renavam TEXT, chassi TEXT, km INTEGER NOT NULL DEFAULT 0, observacoes TEXT, ativo INTEGER NOT NULL DEFAULT 1)''',
+          f'''CREATE TABLE IF NOT EXISTS locacoes (id {pk}, cliente_id {fk} NOT NULL REFERENCES clientes(id), moto_id {fk} NOT NULL REFERENCES motos(id), inicio TEXT NOT NULL, previsao_fim TEXT, fim TEXT, modalidade TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>0), caucao INTEGER NOT NULL DEFAULT 0, vencimento_inicial TEXT NOT NULL, km_saida INTEGER NOT NULL, km_retorno INTEGER, observacoes TEXT, status TEXT NOT NULL CHECK(status IN ('ATIVA','ENCERRADA','CANCELADA')))''',
+          f'''CREATE TABLE IF NOT EXISTS parcelas (id {pk}, locacao_id {fk} NOT NULL REFERENCES locacoes(id), numero INTEGER NOT NULL, vencimento TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>0), cancelada INTEGER NOT NULL DEFAULT 0, UNIQUE(locacao_id,numero))''',
+          f'''CREATE TABLE IF NOT EXISTS pagamentos (id {pk}, parcela_id {fk} NOT NULL REFERENCES parcelas(id), data TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>0), forma TEXT NOT NULL, observacoes TEXT, usuario TEXT NOT NULL, estornado INTEGER NOT NULL DEFAULT 0)''',
+          f'''CREATE TABLE IF NOT EXISTS manutencoes (id {pk}, moto_id {fk} NOT NULL REFERENCES motos(id), abertura TEXT NOT NULL, fechamento TEXT, km INTEGER NOT NULL, descricao TEXT NOT NULL, fornecedor TEXT, custo INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL CHECK(status IN ('ABERTA','CONCLUÍDA')), bloqueia INTEGER NOT NULL DEFAULT 1)''',
+          f'''CREATE TABLE IF NOT EXISTS multas (id {pk}, moto_id {fk} NOT NULL REFERENCES motos(id), locacao_id {fk} REFERENCES locacoes(id), data_infracao TEXT NOT NULL, vencimento TEXT, protocolo TEXT, descricao TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>0), valor_pago INTEGER NOT NULL DEFAULT 0, data_pagamento TEXT, reembolso INTEGER NOT NULL DEFAULT 0, data_reembolso TEXT, observacoes TEXT)''',
+          f'''CREATE TABLE IF NOT EXISTS auditoria (id {pk}, usuario TEXT NOT NULL, acao TEXT NOT NULL, detalhe TEXT NOT NULL, criado_em TEXT NOT NULL)''',
+          "CREATE UNIQUE INDEX IF NOT EXISTS ux_locacao_ativa_moto ON locacoes(moto_id) WHERE status='ATIVA'",
+          'CREATE INDEX IF NOT EXISTS ix_parcelas_vencimento ON parcelas(vencimento)',
+          'CREATE INDEX IF NOT EXISTS ix_pagamentos_parcela ON pagamentos(parcela_id)',
+          'CREATE INDEX IF NOT EXISTS ix_manutencoes_moto ON manutencoes(moto_id)',
+        ]
+        with self.con(write=True) as c:
+            for sql in schema:
+                self.q(c, sql)
+
+    def possui_usuarios(self):
+        return bool(self.first('SELECT id FROM usuarios LIMIT 1'))
+
+    def configurar_admin(self, usuario, senha):
+        usuario = caixa(usuario)
+        if not usuario or len(senha or '') < 10:
+            raise ErroValidacao('CONFIGURE ADMIN_USER E ADMIN_PASSWORD (MÍNIMO 10 CARACTERES).')
+        with self.con(write=True) as c:
+            if self.pg:
+                self.q(c, 'LOCK TABLE usuarios IN SHARE ROW EXCLUSIVE MODE')
+            if self.one(c, 'SELECT id FROM usuarios LIMIT 1'):
+                return
+            id_ = self.insert(c, 'usuarios', dict(usuario=usuario, nome='ADMINISTRAÇÃO', senha=senha_hash(senha), perfil='ADMINISTRADOR', ativo=1))
+            self.audit(c, usuario, 'CONFIGURAÇÃO INICIAL', f'USUÁRIO {id_} CRIADO')
+
+    def autenticar(self, usuario, senha):
+        with self.con(write=True) as c:
+            r = self.one(c, 'SELECT * FROM usuarios WHERE usuario=? AND ativo=1' + (' FOR UPDATE' if self.pg else ''), (caixa(usuario),))
+            agora=int(time.time())
+            if not r:
+                # Trabalho equivalente também para contas inexistentes.
+                hashlib.pbkdf2_hmac('sha256', senha.encode(), bytes(16), 600_000)
+                return None
+            if r['bloqueado_ate']>agora: return None
+            if senha_confere(senha, r['senha']):
+                self.update(c,'usuarios',r['id'],dict(falhas_login=0,bloqueado_ate=0))
+                return dict(id=r['id'], usuario=r['usuario'], perfil=r['perfil'], nome=r['nome'])
+            falhas=0 if r['bloqueado_ate'] else r['falhas_login']
+            falhas+=1
+            self.update(c,'usuarios',r['id'],dict(falhas_login=falhas,bloqueado_ate=agora+300 if falhas>=5 else 0))
+            return None
+
+    def usuario_atual(self, id_):
+        return self.first('SELECT id,usuario,perfil,nome,ativo FROM usuarios WHERE id=? AND ativo=1', (id_,))
+
+    def salvar_usuario(self, autor, usuario, nome, perfil, senha=None, id_=None, ativo=1):
+        usuario, nome = caixa(usuario), caixa(nome)
+        if not usuario or not nome or perfil not in ('ADMINISTRADOR','OPERADOR'):
+            raise ErroValidacao('PREENCHA USUÁRIO, NOME E PERFIL.')
+        if (senha or not id_) and len(senha or '') < 10:
+            raise ErroValidacao('A SENHA DEVE TER PELO MENOS 10 CARACTERES.')
+        with self.con(write=True) as c:
+            if self.pg:
+                self.q(c, 'LOCK TABLE usuarios IN SHARE ROW EXCLUSIVE MODE')
+            ant = self.lock(c, 'usuarios', id_) if id_ else None
+            if ant and ant['ativo'] and ant['perfil']=='ADMINISTRADOR' and (not ativo or perfil!='ADMINISTRADOR'):
+                if self.one(c, "SELECT COUNT(*) n FROM usuarios WHERE ativo=1 AND perfil='ADMINISTRADOR'")['n'] <= 1:
+                    raise ErroValidacao('MANTENHA PELO MENOS UM ADMINISTRADOR ATIVO.')
+            dup = self.one(c,'SELECT id FROM usuarios WHERE usuario=?', (usuario,))
+            if dup and dup['id'] != id_:
+                raise ErroValidacao('USUÁRIO JÁ CADASTRADO.')
+            d = dict(usuario=usuario,nome=nome,perfil=perfil,ativo=int(ativo))
+            if senha: d.update(senha=senha_hash(senha),falhas_login=0,bloqueado_ate=0)
+            if id_: self.update(c,'usuarios',id_,d)
+            else: id_=self.insert(c,'usuarios',d)
+            self.audit(c,autor,'SALVAR USUÁRIO', f'{id_} - {usuario} / {perfil}')
+            return id_
+
+    def salvar_cliente(self, autor, dados, id_=None):
+        d = {k:caixa(dados.get(k)) for k in ('nome','telefone','email','endereco','cnh','observacoes')}
+        d['cpf'] = digitos(dados.get('cpf'))
+        d['validade_cnh'] = str(dados.get('validade_cnh') or '')
+        d['ativo'] = int(dados.get('ativo',1))
+        if not d['nome'] or len(d['cpf']) not in (11,14) or not d['telefone']:
+            raise ErroValidacao('INFORME NOME, CPF/CNPJ (11 OU 14 DÍGITOS) E TELEFONE.')
+        with self.con(write=True) as c:
+            dup = self.one(c,'SELECT id FROM clientes WHERE cpf=?',(d['cpf'],))
+            if dup and dup['id'] != id_:
+                raise ErroValidacao('CPF/CNPJ JÁ CADASTRADO.')
+            if id_:
+                r = self.lock(c,'clientes',id_)
+                if not r: raise ErroValidacao('CLIENTE NÃO ENCONTRADO.')
+                if not d['ativo'] and self.one(c,"SELECT id FROM locacoes WHERE cliente_id=? AND status='ATIVA'",(id_,)):
+                    raise ErroValidacao('CLIENTE POSSUI LOCAÇÃO ATIVA.')
+                self.update(c,'clientes',id_,d)
+            else: id_=self.insert(c,'clientes',d)
+            self.audit(c,autor,'SALVAR CLIENTE',f'CLIENTE Nº {id_}')
+            return id_
+
+    def salvar_moto(self, autor, dados, id_=None):
+        d = {k:caixa(dados.get(k)) for k in ('marca','modelo','cor','renavam','chassi','observacoes')}
+        d.update(placa=placa_normalizada(dados.get('placa')),ano=int(dados.get('ano',0)),km=int(dados.get('km',0)),ativo=int(dados.get('ativo',1)))
+        if not re.fullmatch(r'[A-Z]{3}\d[A-Z0-9]\d{2}',d['placa']) or not d['marca'] or not d['modelo'] or d['ano'] < 1900 or d['km']<0:
+            raise ErroValidacao('PREENCHA PLACA VÁLIDA, MARCA, MODELO, ANO E KM.')
+        with self.con(write=True) as c:
+            dup = self.one(c,'SELECT id FROM motos WHERE placa=?',(d['placa'],))
+            if dup and dup['id'] != id_: raise ErroValidacao('PLACA JÁ CADASTRADA.')
+            if id_:
+                r=self.lock(c,'motos',id_)
+                if not r: raise ErroValidacao('MOTO NÃO ENCONTRADA.')
+                if not d['ativo'] and self.one(c,"SELECT id FROM locacoes WHERE moto_id=? AND status='ATIVA'",(id_,)):
+                    raise ErroValidacao('ENCERRE A LOCAÇÃO ATIVA ANTES DE INATIVAR.')
+                if d['km'] < r['km']: raise ErroValidacao('A QUILOMETRAGEM NÃO PODE DIMINUIR.')
+                self.update(c,'motos',id_,d)
+            else: id_=self.insert(c,'motos',d)
+            self.audit(c,autor,'SALVAR MOTO',f'{id_} - {d["placa"]}')
+            return id_
+
+    def frota(self):
+        return self.read("""SELECT m.*, CASE WHEN m.ativo=0 THEN 'INATIVA' WHEN EXISTS(SELECT 1 FROM locacoes l WHERE l.moto_id=m.id AND l.status='ATIVA') THEN 'ALUGADA' WHEN EXISTS(SELECT 1 FROM manutencoes t WHERE t.moto_id=m.id AND t.status='ABERTA' AND t.bloqueia=1) THEN 'EM MANUTENÇÃO' ELSE 'DISPONÍVEL' END AS situacao FROM motos m ORDER BY m.placa""")
+
+    def criar_locacao(self, autor, cliente_id, moto_id, inicio, previsao_fim, modalidade, valor, caucao, vencimento, qtd, km, observacoes):
+        if modalidade not in ('DIÁRIA','SEMANAL','MENSAL') or valor<=0 or caucao<0 or not 1<=qtd<=400:
+            raise ErroValidacao('VERIFIQUE MODALIDADE, VALOR, CAUÇÃO E QUANTIDADE DE PARCELAS.')
+        if inicio>hoje(): raise ErroValidacao('REGISTRE A LOCAÇÃO NA DATA DA RETIRADA OU EM DATA ANTERIOR.')
+        if vencimento<inicio or (previsao_fim and previsao_fim<inicio):
+            raise ErroValidacao('AS DATAS NÃO PODEM SER ANTERIORES AO INÍCIO.')
+        with self.con(write=True) as c:
+            moto=self.lock(c,'motos',moto_id)
+            cliente=self.lock(c,'clientes',cliente_id)
+            if not cliente or not cliente['ativo'] or not moto or not moto['ativo']:
+                raise ErroValidacao('CLIENTE OU MOTO INATIVA/INEXISTENTE.')
+            if self.one(c,"SELECT id FROM locacoes WHERE moto_id=? AND status='ATIVA'",(moto_id,)) or self.one(c,"SELECT id FROM manutencoes WHERE moto_id=? AND status='ABERTA' AND bloqueia=1",(moto_id,)):
+                raise ErroValidacao('MOTO INDISPONÍVEL PARA LOCAÇÃO.')
+            if km<moto['km']: raise ErroValidacao('KM DE SAÍDA INFERIOR AO CADASTRO DA MOTO.')
+            if previsao_fim and data_periodo(vencimento,modalidade,qtd-1)>previsao_fim:
+                raise ErroValidacao('HÁ VENCIMENTOS APÓS A PREVISÃO DE DEVOLUÇÃO. AJUSTE A QUANTIDADE OU A DATA.')
+            id_=self.insert(c,'locacoes',dict(cliente_id=cliente_id,moto_id=moto_id,inicio=str(inicio),previsao_fim=str(previsao_fim or ''),modalidade=modalidade,valor=valor,caucao=caucao,vencimento_inicial=str(vencimento),km_saida=km,observacoes=caixa(observacoes),status='ATIVA'))
+            for n in range(qtd):
+                self.insert(c,'parcelas',dict(locacao_id=id_,numero=n+1,vencimento=str(data_periodo(vencimento,modalidade,n)),valor=valor))
+            self.update(c,'motos',moto_id,dict(km=km))
+            self.audit(c,autor,'NOVA LOCAÇÃO',f'LOCAÇÃO Nº {id_} - {moto["placa"]}')
+            return id_
+
+    def locacoes(self):
+        return self.read('''SELECT l.*, c.nome AS cliente,c.cpf,c.telefone,m.placa,m.marca,m.modelo FROM locacoes l JOIN clientes c ON c.id=l.cliente_id JOIN motos m ON m.id=l.moto_id ORDER BY l.id DESC''')
+
+    def estender(self, autor, id_, quantidade):
+        if not 1<=quantidade<=400: raise ErroValidacao('QUANTIDADE INVÁLIDA.')
+        with self.con(write=True) as c:
+            l=self.lock(c,'locacoes',id_)
+            if not l or l['status']!='ATIVA': raise ErroValidacao('LOCAÇÃO NÃO ESTÁ ATIVA.')
+            n=self.one(c,'SELECT COALESCE(MAX(numero),0) n FROM parcelas WHERE locacao_id=?',(id_,))['n']
+            base=dt.date.fromisoformat(l['vencimento_inicial'])
+            for i in range(n,n+quantidade):
+                self.insert(c,'parcelas',dict(locacao_id=id_, numero=i+1, vencimento=str(data_periodo(base,l['modalidade'],i)),valor=l['valor']))
+            final=str(data_periodo(base,l['modalidade'],n+quantidade-1))
+            if l['previsao_fim'] and final>l['previsao_fim']:
+                self.update(c,'locacoes',id_,dict(previsao_fim=final))
+            self.audit(c,autor,'PRORROGAR LOCAÇÃO',f'LOCAÇÃO Nº {id_}: +{quantidade} PARCELAS')
+
+    def encerrar(self,autor,id_,fim,km,cancelar_futuras):
+        with self.con(write=True) as c:
+            l=self.lock(c,'locacoes',id_)
+            if not l or l['status']!='ATIVA': raise ErroValidacao('LOCAÇÃO NÃO ESTÁ ATIVA.')
+            if str(fim)<l['inicio'] or fim>hoje(): raise ErroValidacao('DATA DE DEVOLUÇÃO INVÁLIDA.')
+            m=self.lock(c,'motos',l['moto_id'])
+            if km<max(m['km'],l['km_saida']): raise ErroValidacao('KM DE DEVOLUÇÃO NÃO PODE SER MENOR QUE O KM ATUAL.')
+            if cancelar_futuras:
+                self.q(c,"""UPDATE parcelas SET cancelada=1 WHERE locacao_id=? AND vencimento>? AND NOT EXISTS(SELECT 1 FROM pagamentos p WHERE p.parcela_id=parcelas.id AND p.estornado=0)""",(id_,str(fim)))
+            self.update(c,'locacoes',id_,dict(status='ENCERRADA',fim=str(fim),km_retorno=km))
+            self.update(c,'motos',m['id'],dict(km=km))
+            self.audit(c,autor,'ENCERRAR LOCAÇÃO',f'LOCAÇÃO Nº {id_} - DEVOLUÇÃO {br(fim)}')
+
+    def cancelar_locacao(self,autor,id_):
+        with self.con(write=True) as c:
+            l=self.lock(c,'locacoes',id_)
+            if not l or l['status']!='ATIVA': raise ErroValidacao('APENAS LOCAÇÃO ATIVA PODE SER CANCELADA.')
+            self.lock(c,'motos',l['moto_id'])
+            if self.one(c,'SELECT pg.id FROM pagamentos pg JOIN parcelas p ON p.id=pg.parcela_id WHERE p.locacao_id=? AND pg.estornado=0 LIMIT 1',(id_,)):
+                raise ErroValidacao('EXISTEM PAGAMENTOS ATIVOS. ESTORNE-OS ANTES DO CANCELAMENTO.')
+            self.q(c,'UPDATE parcelas SET cancelada=1 WHERE locacao_id=?',(id_,))
+            self.update(c,'locacoes',id_,dict(status='CANCELADA',fim=str(hoje())))
+            self.audit(c,autor,'CANCELAR LOCAÇÃO',f'LOCAÇÃO Nº {id_}')
+
+    def parcelas(self):
+        data=str(hoje())
+        rs=self.read('''SELECT p.*, l.status AS locacao_status,c.nome AS cliente,c.cpf,m.placa,COALESCE((SELECT SUM(g.valor) FROM pagamentos g WHERE g.parcela_id=p.id AND g.estornado=0),0) AS recebido FROM parcelas p JOIN locacoes l ON l.id=p.locacao_id JOIN clientes c ON c.id=l.cliente_id JOIN motos m ON m.id=l.moto_id ORDER BY p.vencimento,p.id''')
+        for p in rs:
+            p['saldo']=0 if p['cancelada'] else max(0,p['valor']-p['recebido'])
+            p['situacao']='CANCELADA' if p['cancelada'] else ('PAGA' if p['saldo']==0 else ('VENCIDA' if p['vencimento']<data else ('PARCIAL' if p['recebido'] else 'A VENCER')))
+        return rs
+
+    def receber(self,autor,parcela_id,data,valor,forma,observacoes):
+        if valor<=0 or data>hoje(): raise ErroValidacao('INFORME VALOR POSITIVO E DATA NÃO FUTURA.')
+        with self.con(write=True) as c:
+            ref=self.one(c,'SELECT locacao_id FROM parcelas WHERE id=?',(parcela_id,))
+            if not ref: raise ErroValidacao('PARCELA NÃO ENCONTRADA.')
+            l=self.lock(c,'locacoes',ref['locacao_id'])
+            p=self.lock(c,'parcelas',parcela_id)
+            if p['cancelada'] or l['status']=='CANCELADA': raise ErroValidacao('PARCELA CANCELADA.')
+            total=self.one(c,'SELECT COALESCE(SUM(valor),0) n FROM pagamentos WHERE parcela_id=? AND estornado=0',(parcela_id,))['n']
+            if valor>p['valor']-total: raise ErroValidacao('PAGAMENTO SUPERIOR AO SALDO DA PARCELA.')
+            id_=self.insert(c,'pagamentos',dict(parcela_id=parcela_id,data=str(data),valor=valor,forma=caixa(forma),observacoes=caixa(observacoes),usuario=autor))
+            self.audit(c,autor,'BAIXAR PARCELA',f'PAGAMENTO Nº {id_} - PARCELA Nº {parcela_id}')
+            return id_
+
+    def pagamentos(self):
+        return self.read('''SELECT g.*,p.numero,p.locacao_id,c.nome AS cliente,c.cpf,m.placa FROM pagamentos g JOIN parcelas p ON p.id=g.parcela_id JOIN locacoes l ON l.id=p.locacao_id JOIN clientes c ON c.id=l.cliente_id JOIN motos m ON m.id=l.moto_id ORDER BY g.data DESC,g.id DESC''')
+
+    def estornar(self,autor,id_):
+        with self.con(write=True) as c:
+            g=self.one(c,'SELECT * FROM pagamentos WHERE id=?',(id_,))
+            if not g: raise ErroValidacao('PAGAMENTO NÃO ENCONTRADO.')
+            p=self.one(c,'SELECT * FROM parcelas WHERE id=?',(g['parcela_id'],))
+            self.lock(c,'locacoes',p['locacao_id'])
+            self.lock(c,'parcelas',p['id'])
+            g=self.lock(c,'pagamentos',id_)
+            if g['estornado']: raise ErroValidacao('PAGAMENTO JÁ ESTORNADO.')
+            self.update(c,'pagamentos',id_,dict(estornado=1))
+            self.audit(c,autor,'ESTORNAR PAGAMENTO',f'PAGAMENTO Nº {id_}')
+
+    def abrir_manutencao(self,autor,moto_id,data,km,descricao,fornecedor,custo,bloqueia):
+        if not caixa(descricao) or custo<0 or data>hoje(): raise ErroValidacao('PREENCHA DESCRIÇÃO E CUSTO VÁLIDO.')
+        with self.con(write=True) as c:
+            m=self.lock(c,'motos',moto_id)
+            if not m or km<m['km']: raise ErroValidacao('MOTO OU KM INVÁLIDO.')
+            if bloqueia and self.one(c,"SELECT id FROM locacoes WHERE moto_id=? AND status='ATIVA'",(moto_id,)):
+                raise ErroValidacao('MOTO ALUGADA. ENCERRE A LOCAÇÃO OU REGISTRE MANUTENÇÃO SEM BLOQUEIO.')
+            id_=self.insert(c,'manutencoes',dict(moto_id=moto_id,abertura=str(data),km=km,descricao=caixa(descricao),fornecedor=caixa(fornecedor),custo=custo,status='ABERTA',bloqueia=int(bloqueia)))
+            self.update(c,'motos',moto_id,dict(km=km))
+            self.audit(c,autor,'ABRIR MANUTENÇÃO',f'ORDEM Nº {id_}')
+            return id_
+
+    def fechar_manutencao(self,autor,id_,data,custo):
+        with self.con(write=True) as c:
+            o=self.lock(c,'manutencoes',id_)
+            if not o or o['status']!='ABERTA' or str(data)<o['abertura'] or custo<0 or data>hoje(): raise ErroValidacao('VERIFIQUE ORDEM, DATA E CUSTO.')
+            self.lock(c,'motos',o['moto_id'])
+            self.update(c,'manutencoes',id_,dict(fechamento=str(data),custo=custo,status='CONCLUÍDA'))
+            self.audit(c,autor,'CONCLUIR MANUTENÇÃO',f'ORDEM Nº {id_}')
+
+    def manutencoes(self):
+        return self.read('SELECT t.*,m.placa,m.modelo FROM manutencoes t JOIN motos m ON m.id=t.moto_id ORDER BY t.id DESC')
+
+    def criar_multa(self,autor,moto_id,locacao_id,data,vencimento,protocolo,descricao,valor,observacoes):
+        if valor<=0 or not caixa(descricao) or data>hoje() or (vencimento and vencimento<data): raise ErroValidacao('VERIFIQUE DESCRIÇÃO, VALOR E VENCIMENTO.')
+        with self.con(write=True) as c:
+            if not self.one(c,'SELECT id FROM motos WHERE id=?',(moto_id,)): raise ErroValidacao('MOTO INVÁLIDA.')
+            if locacao_id:
+                l=self.one(c,'SELECT * FROM locacoes WHERE id=? AND moto_id=?',(locacao_id,moto_id))
+                if not l or l['status']=='CANCELADA' or str(data)<l['inicio'] or (l['fim'] and str(data)>l['fim']): raise ErroValidacao('LOCAÇÃO NÃO CORRESPONDE À MOTO OU À DATA DA INFRAÇÃO.')
+            id_=self.insert(c,'multas',dict(moto_id=moto_id,locacao_id=locacao_id,data_infracao=str(data),vencimento=str(vencimento or ''),protocolo=caixa(protocolo),descricao=caixa(descricao),valor=valor,observacoes=caixa(observacoes)))
+            self.audit(c,autor,'CADASTRAR MULTA',f'MULTA Nº {id_}')
+            return id_
+
+    def atualizar_multa(self,autor,id_,pago,data_paga,reembolso,data_reembolso):
+        with self.con(write=True) as c:
+            m=self.lock(c,'multas',id_)
+            if not m or min(pago,reembolso)<0 or (pago and not data_paga) or (reembolso and not data_reembolso): raise ErroValidacao('INFORME OS VALORES E AS DATAS CORRESPONDENTES.')
+            if (data_paga and data_paga>hoje()) or (data_reembolso and data_reembolso>hoje()): raise ErroValidacao('DATAS DE PAGAMENTO NÃO PODEM SER FUTURAS.')
+            self.update(c,'multas',id_,dict(valor_pago=pago,data_pagamento=str(data_paga or '') if pago else '',reembolso=reembolso,data_reembolso=str(data_reembolso or '') if reembolso else ''))
+            self.audit(c,autor,'ATUALIZAR MULTA',f'MULTA Nº {id_}')
+
+    def multas(self):
+        return self.read('''SELECT x.*,m.placa,c.nome AS cliente FROM multas x JOIN motos m ON m.id=x.moto_id LEFT JOIN locacoes l ON l.id=x.locacao_id LEFT JOIN clientes c ON c.id=l.cliente_id ORDER BY x.id DESC''')

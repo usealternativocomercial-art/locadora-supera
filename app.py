@@ -1,0 +1,472 @@
+"""LOCADORA SUPERA — Controle de locações, frota e financeiro."""
+import datetime as dt
+import os
+import time
+import traceback
+import pandas as pd
+import streamlit as st
+from db import Database, ErroValidacao, caixa, digitos, placa_normalizada, centavos, moeda, br, hoje, data_periodo
+from relatorios import pdf_tabela
+
+st.set_page_config(page_title='Locadora Supera | Gestão', page_icon='🏍️', layout='wide', initial_sidebar_state='expanded')
+
+def config(k, default=''):
+    value=os.getenv(k)
+    if value is not None: return value
+    try: return st.secrets.get(k,default)
+    except Exception: return default
+
+EMPRESA=caixa(config('EMPRESA','LOCADORA SUPERA'))
+URL=config('DATABASE_URL','sqlite:///locadora.db')
+
+st.markdown('''<style>
+.block-container {padding-top: 2rem; max-width: 1540px; padding-bottom: 3rem;}
+[data-testid="stSidebar"] {background: #132F40;}
+[data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3, [data-testid="stSidebar"] p, [data-testid="stSidebar"] label {color: #F4F8FA !important;}
+[data-testid="stSidebar"] button {border:1px solid #416374 !important; width:100%; justify-content:flex-start; min-height:44px; background:#1B3B4E; color:#F4F8FA !important; border-radius:8px;}
+[data-testid="stSidebar"] button[kind="primary"] {background:#087F8C; border-color:#087F8C !important;}
+[data-testid="stSidebar"] .stButton button:hover {background:#24556A; color:white !important;}
+[data-testid="stSidebar"] .stButton button p {font-size:15px; font-weight:600; color:white !important;}
+[data-testid="stMetric"] {background:white; border:1px solid #DCE6EB; border-radius:12px; padding:16px 18px; min-height:112px; box-shadow:0 3px 10px rgba(16,47,65,.04);}
+[data-testid="stMetricLabel"] p {font-size:12px; font-weight:700; letter-spacing:.045em; color:#446270;}
+.stTabs [data-baseweb="tab"] {font-weight:600; font-size:14px;}
+.stForm {background:#FFFFFF; border:1px solid #DCE6EB; border-radius:12px; padding:18px;}
+[data-testid="stDataFrame"] {border-radius:10px;}
+.supera-logo {font-size:31px; font-weight:850; color:#FFFFFF; letter-spacing:-1.6px; line-height:1.2;}
+.supera-logo span {color:#54D3D7;}
+.supera-sub {font-size:11px; font-weight:700; color:#A9C7D3; letter-spacing:2.5px; margin:1px 0 22px;}
+.login-brand {text-align:center; font-size:40px; font-weight:800; color:#14394C; letter-spacing:-2px; margin:20px 0 0;}
+.login-sub {text-align:center; color:#647E8B; font-size:13px; letter-spacing:2px; font-weight:650; margin-bottom:25px;}
+</style>''', unsafe_allow_html=True)
+
+@st.cache_resource(show_spinner=False)
+def conectar(url):
+    obj=Database(url)
+    obj.iniciar()
+    return obj
+
+try:
+    db=conectar(URL)
+    if not db.possui_usuarios():
+        u,p=config('ADMIN_USER'),config('ADMIN_PASSWORD')
+        if not u or not p:
+            st.title(EMPRESA)
+            st.warning('CONFIGURAÇÃO INICIAL NECESSÁRIA')
+            st.write('DEFINA ADMIN_USER E ADMIN_PASSWORD NAS VARIÁVEIS DE AMBIENTE OU NO ARQUIVO .streamlit/secrets.toml. NÃO HÁ SENHA PADRÃO.')
+            st.stop()
+        db.configurar_admin(u,p)
+except ErroValidacao as e:
+    st.error(str(e)); st.stop()
+except Exception:
+    traceback.print_exc(); st.error('NÃO FOI POSSÍVEL CONECTAR À BASE DE DADOS. VERIFIQUE DATABASE_URL E AS CONFIGURAÇÕES.'); st.stop()
+
+# Sessão e autenticação. Perfis e ativação são consultados a cada interação.
+if 'uid' not in st.session_state:
+    st.session_state.uid=None
+usuario=db.usuario_atual(st.session_state.uid) if st.session_state.uid else None
+if not usuario:
+    st.session_state.uid=None
+    a,b,c=st.columns([1,1.3,1])
+    with b:
+        st.markdown('<div class="login-brand">SUPERA<span style="color:#087F8C">.</span></div><div class="login-sub">LOCADORA · GESTÃO DE FROTA</div>', unsafe_allow_html=True)
+        with st.form('login'):
+            st.subheader('ACESSO AO SISTEMA')
+            login=st.text_input('USUÁRIO')
+            senha=st.text_input('SENHA',type='password')
+            entrar=st.form_submit_button('ENTRAR',type='primary',width='stretch')
+        if entrar:
+            if time.time()<st.session_state.get('login_ate',0):
+                st.error('MUITAS TENTATIVAS. AGUARDE 30 SEGUNDOS E TENTE NOVAMENTE.')
+            else:
+                u=db.autenticar(login,senha)
+                if u:
+                    st.session_state.uid=u['id']; st.session_state.pagina='VISÃO GERAL'; st.session_state.tentativas=0; st.rerun()
+                else:
+                    st.session_state.tentativas=st.session_state.get('tentativas',0)+1
+                    if st.session_state.tentativas>=5:
+                        st.session_state.login_ate=time.time()+30; st.session_state.tentativas=0
+                    st.error('USUÁRIO OU SENHA INVÁLIDOS.')
+    st.stop()
+
+ADMIN=usuario['perfil']=='ADMINISTRADOR'
+AUTOR=usuario['usuario']
+
+
+def op(fn, msg='REGISTRO SALVO COM SUCESSO.'):
+    try:
+        with st.spinner('CARREGANDO...'):
+            fn()
+        st.session_state.flash=msg
+        st.rerun()
+    except ErroValidacao as e:
+        st.error(str(e))
+    except Exception:
+        traceback.print_exc()
+        st.error('NÃO FOI POSSÍVEL CONCLUIR A OPERAÇÃO. VERIFIQUE OS DADOS E TENTE NOVAMENTE.')
+
+
+def tabela(registros,colunas=None):
+    if registros:
+        st.dataframe(pd.DataFrame(registros, columns=colunas), width='stretch', hide_index=True)
+    else:
+        st.info('NENHUM REGISTRO ENCONTRADO.')
+
+
+def exportar(titulo, registros, colunas, key, resumo=None, nota=None):
+    df=pd.DataFrame(registros,columns=colunas)
+    a,b=st.columns(2)
+    a.download_button('EXPORTAR CSV', df.to_csv(index=False,sep=';').encode('utf-8-sig'),file_name=key+'.csv',mime='text/csv',key='csv_'+key,width='stretch')
+    b.download_button('GERAR RELATÓRIO PDF',pdf_tabela(EMPRESA,titulo,colunas,registros,resumo,nota),file_name=key+'.pdf',mime='application/pdf',key='pdf_'+key,width='stretch')
+
+
+def select_reg(rotulo, registros, descricao, key):
+    mapa={r['id']:r for r in registros}
+    if not mapa: return None
+    return mapa[st.selectbox(rotulo,list(mapa),format_func=lambda x:descricao(mapa[x]),key=key)]
+
+
+def datas(valor):
+    return dt.date.fromisoformat(valor) if valor else None
+
+
+def motos_tab(rows):
+    return [{'PLACA':r['placa'],'MARCA':r['marca'],'MODELO':r['modelo'],'ANO':r['ano'],'COR':r['cor'],'KM':r['km'],'SITUAÇÃO':r['situacao']} for r in rows]
+
+
+def clientes_tab(rows):
+    return [{'CÓDIGO':r['id'],'NOME':r['nome'],'CPF/CNPJ':r['cpf'],'TELEFONE':r['telefone'],'CNH':r['cnh'],'VALIDADE CNH':br(r['validade_cnh']),'SITUAÇÃO':'ATIVO' if r['ativo'] else 'INATIVO'} for r in rows]
+
+
+def locacoes_tab(rows):
+    return [{'CONTRATO':f"#{r['id']:06d}",'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'INÍCIO':br(r['inicio']),'PREV. DEVOLUÇÃO':br(r['previsao_fim']),'DEVOLUÇÃO':br(r['fim']),'VALOR / SEMANA':moeda(r['valor']),'SITUAÇÃO':r['status']} for r in rows]
+
+
+def parcelas_tab(rows):
+    return [{'CONTRATO':f"#{r['locacao_id']:06d}",'PARCELA':r['numero'],'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'VENCIMENTO':br(r['vencimento']),'VALOR':moeda(r['valor']),'RECEBIDO':moeda(r['recebido']),'SALDO':moeda(r['saldo']),'SITUAÇÃO':r['situacao']} for r in rows]
+
+
+def pag_tab(rows):
+    return [{'COMPROVANTE':r['id'],'CONTRATO':f"#{r['locacao_id']:06d}",'PARCELA':r['numero'],'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'DATA':br(r['data']),'VALOR':moeda(r['valor']),'FORMA':r['forma'],'SITUAÇÃO':'ESTORNADO' if r['estornado'] else 'RECEBIDO'} for r in rows]
+
+
+def manut_tab(rows):
+    return [{'ORDEM':r['id'],'PLACA':r['placa'],'ABERTURA':br(r['abertura']),'CONCLUSÃO':br(r['fechamento']),'DESCRIÇÃO':r['descricao'],'FORNECEDOR':r['fornecedor'],'KM':r['km'],'CUSTO':moeda(r['custo']),'SITUAÇÃO':r['status']} for r in rows]
+
+
+def multa_tab(rows):
+    return [{'MULTA':r['id'],'PLACA':r['placa'],'LOCATÁRIO':r['cliente'] or 'NÃO VINCULADO','INFRAÇÃO':br(r['data_infracao']),'VENCIMENTO':br(r['vencimento']),'DESCRIÇÃO':r['descricao'],'VALOR':moeda(r['valor']),'PAGO':moeda(r['valor_pago']),'REEMBOLSO':moeda(r['reembolso']),'SITUAÇÃO':'QUITADA' if r['valor_pago']>=r['valor'] else 'PENDENTE'} for r in rows]
+
+
+def busca(rows, termo, campos):
+    termo=caixa(termo)
+    if not termo: return rows
+    compacto=placa_normalizada(termo)
+    return [r for r in rows if any(termo in caixa(r.get(k)) or (k in ('placa','cpf') and compacto and compacto in placa_normalizada(r.get(k))) for k in campos)]
+
+
+def header(titulo, subtitulo):
+    st.title(titulo)
+    st.caption(subtitulo)
+
+
+def dashboard():
+    header('VISÃO GERAL','ACOMPANHE A OPERAÇÃO DA LOCADORA.')
+    frota=db.frota()
+    cont=lambda s:sum(r['situacao']==s for r in frota)
+    cols=st.columns(4)
+    cols[0].metric('FROTA ATIVA',sum(r['ativo'] for r in frota))
+    cols[1].metric('DISPONÍVEIS',cont('DISPONÍVEL'))
+    cols[2].metric('ALUGADAS',cont('ALUGADA'))
+    cols[3].metric('EM MANUTENÇÃO',cont('EM MANUTENÇÃO'))
+    if ADMIN:
+        p=db.parcelas(); g=db.pagamentos(); data=hoje(); inicio=str(data.replace(day=1)); fim=str(data)
+        cols=st.columns(4)
+        cols[0].metric('RECEBIDO NO MÊS',moeda(sum(r['valor'] for r in g if not r['estornado'] and inicio<=r['data']<=fim)))
+        cols[1].metric('SALDO A RECEBER',moeda(sum(r['saldo'] for r in p)))
+        cols[2].metric('SALDO EM ATRASO',moeda(sum(r['saldo'] for r in p if r['situacao']=='VENCIDA')))
+        cols[3].metric('PARCELAS VENCIDAS',sum(r['situacao']=='VENCIDA' for r in p))
+    a,b=st.columns([1,2])
+    with a:
+        st.subheader('OCUPAÇÃO DA FROTA')
+        ativas=sum(r['ativo'] for r in frota)
+        taxa=cont('ALUGADA')/ativas if ativas else 0
+        st.markdown(f'### {taxa:.0%}')
+        st.progress(taxa)
+        tabela([{'SITUAÇÃO':s,'TOTAL':cont(s)} for s in ('DISPONÍVEL','ALUGADA','EM MANUTENÇÃO','INATIVA')])
+    with b:
+        st.subheader('LOCAÇÕES ATIVAS')
+        tabela(locacoes_tab([r for r in db.locacoes() if r['status']=='ATIVA'][:20]))
+    if ADMIN:
+        st.subheader('VENCIMENTOS NOS PRÓXIMOS 7 DIAS')
+        tabela(parcelas_tab([r for r in p if r['saldo']>0 and fim<=r['vencimento']<=str(data+dt.timedelta(days=7))]))
+
+
+def form_moto(r=None):
+    r=r or {}
+    with st.form('moto_'+str(r.get('id','nova')),clear_on_submit=not r):
+        a,b,c=st.columns(3)
+        placa=a.text_input('PLACA *',r.get('placa',''),max_chars=8)
+        marca=b.text_input('MARCA *',r.get('marca',''))
+        modelo=c.text_input('MODELO *',r.get('modelo',''))
+        a,b,c=st.columns(3)
+        ano=a.number_input('ANO *',min_value=1900,max_value=hoje().year+2,value=int(r.get('ano',hoje().year)),step=1)
+        cor=b.text_input('COR',r.get('cor',''))
+        km=c.number_input('QUILOMETRAGEM ATUAL (KM)',min_value=0,value=int(r.get('km',0)),step=1)
+        a,b=st.columns(2)
+        renavam=a.text_input('RENAVAM',r.get('renavam',''))
+        chassi=b.text_input('CHASSI',r.get('chassi',''))
+        obs=st.text_area('OBSERVAÇÕES',r.get('observacoes',''))
+        ativo=st.checkbox('MOTO ATIVA',value=bool(r.get('ativo',1)))
+        salvar=st.form_submit_button('SALVAR MOTO',type='primary',width='stretch')
+    if salvar:
+        op(lambda:db.salvar_moto(AUTOR,dict(placa=placa,marca=marca,modelo=modelo,ano=ano,cor=cor,km=km,renavam=renavam,chassi=chassi,observacoes=obs,ativo=ativo),r.get('id')))
+
+
+def frota_page():
+    header('FROTA DE MOTOS','CADASTRO, CONSULTA E DISPONIBILIDADE DAS MOTOS.')
+    rows=db.frota()
+    t1,t2,t3=st.tabs(['CONSULTAR FROTA','CADASTRAR MOTO','EDITAR MOTO'])
+    with t1:
+        a,b=st.columns(2); termo=a.text_input('PESQUISAR POR PLACA, MARCA OU MODELO',key='busca_moto'); sit=b.selectbox('SITUAÇÃO',['TODAS','DISPONÍVEL','ALUGADA','EM MANUTENÇÃO','INATIVA'])
+        filtrados=[r for r in busca(rows,termo,['placa','marca','modelo']) if sit=='TODAS' or r['situacao']==sit]
+        tabela(motos_tab(filtrados))
+    with t2: form_moto()
+    with t3:
+        r=select_reg('SELECIONE A MOTO',rows,lambda r:f"{r['placa']} — {r['marca']} {r['modelo']} / {r['situacao']}",'edit_moto')
+        if r: form_moto(r)
+        else: st.info('CADASTRE UMA MOTO PARA COMEÇAR.')
+
+
+def form_cliente(r=None):
+    r=r or {}
+    with st.form('cliente_'+str(r.get('id','novo')),clear_on_submit=not r):
+        a,b=st.columns([2,1]); nome=a.text_input('NOME COMPLETO / RAZÃO SOCIAL *',r.get('nome','')); cpf=b.text_input('CPF/CNPJ *',r.get('cpf',''))
+        a,b=st.columns(2); tel=a.text_input('TELEFONE *',r.get('telefone','')); email=b.text_input('E-MAIL',r.get('email',''))
+        end=st.text_input('ENDEREÇO COMPLETO',r.get('endereco',''))
+        a,b=st.columns(2); cnh=a.text_input('NÚMERO DA CNH',r.get('cnh','')); validade=b.date_input('VALIDADE DA CNH',value=datas(r.get('validade_cnh')),min_value=dt.date(1900,1,1),max_value=dt.date(2100,12,31),format='DD/MM/YYYY')
+        obs=st.text_area('OBSERVAÇÕES',r.get('observacoes',''))
+        ativo=st.checkbox('LOCATÁRIO ATIVO',value=bool(r.get('ativo',1)))
+        salvar=st.form_submit_button('SALVAR LOCATÁRIO',type='primary',width='stretch')
+    if salvar: op(lambda:db.salvar_cliente(AUTOR,dict(nome=nome,cpf=cpf,telefone=tel,email=email,endereco=end,cnh=cnh,validade_cnh=validade,observacoes=obs,ativo=ativo),r.get('id')))
+
+
+def clientes_page():
+    header('LOCATÁRIOS','CADASTRO E CONSULTA DE CLIENTES.')
+    rows=db.read('SELECT * FROM clientes ORDER BY nome')
+    t1,t2,t3=st.tabs(['CONSULTAR LOCATÁRIOS','CADASTRAR LOCATÁRIO','EDITAR LOCATÁRIO'])
+    with t1:
+        termo=st.text_input('PESQUISAR POR NOME, CPF/CNPJ OU TELEFONE',key='busca_cliente'); tabela(clientes_tab(busca(rows,termo,['nome','cpf','telefone'])))
+    with t2: form_cliente()
+    with t3:
+        r=select_reg('SELECIONE O LOCATÁRIO',rows,lambda r:f"{r['nome']} — {r['cpf']}",'edit_cliente')
+        if r: form_cliente(r)
+        else: st.info('CADASTRE UM LOCATÁRIO PARA COMEÇAR.')
+
+
+def locacao_desc(r): return f"#{r['id']:06d} — {r['cliente']} — {r['placa']} ({r['status']})"
+
+
+def locacoes_page():
+    header('CONTRATOS DE LOCAÇÃO','LOCAÇÕES SEMANAIS, PRORROGAÇÕES E DEVOLUÇÕES.')
+    rows=db.locacoes()
+    t1,t2,t3=st.tabs(['CONSULTAR CONTRATOS','NOVA LOCAÇÃO','GERENCIAR CONTRATO'])
+    with t1:
+        a,b=st.columns(2); termo=a.text_input('PESQUISAR POR NOME, PLACA OU CPF/CNPJ',key='loc_busca'); sit=b.selectbox('SITUAÇÃO',['TODAS','ATIVA','ENCERRADA','CANCELADA'],key='loc_sit')
+        tabela(locacoes_tab([r for r in busca(rows,termo,['cliente','cpf','placa']) if sit=='TODAS' or r['status']==sit]))
+    with t2:
+        clientes=db.read('SELECT * FROM clientes WHERE ativo=1 ORDER BY nome'); motos=[m for m in db.frota() if m['situacao']=='DISPONÍVEL']
+        if not clientes or not motos:
+            st.info('É NECESSÁRIO TER PELO MENOS UM LOCATÁRIO ATIVO E UMA MOTO DISPONÍVEL.')
+        else:
+            a,b=st.columns(2)
+            with a: cli=select_reg('LOCATÁRIO *',clientes,lambda r:f"{r['nome']} — {r['cpf']}",'loc_cliente')
+            with b: moto=select_reg('MOTO DISPONÍVEL *',motos,lambda r:f"{r['placa']} — {r['marca']} {r['modelo']}",'loc_moto')
+            if cli['validade_cnh'] and cli['validade_cnh']<str(hoje()): st.warning('ATENÇÃO: A VALIDADE DA CNH INFORMADA ESTÁ VENCIDA.')
+            with st.form('nova_loc_'+str(moto['id']),clear_on_submit=True):
+                a,b,c=st.columns(3)
+                inicio=a.date_input('DATA DE RETIRADA *',value=hoje(),max_value=hoje(),format='DD/MM/YYYY'); venc=b.date_input('1º VENCIMENTO *',value=hoje()+dt.timedelta(days=7),format='DD/MM/YYYY'); fim=c.date_input('PREVISÃO DE DEVOLUÇÃO (OPCIONAL)',value=None,format='DD/MM/YYYY')
+                a,b,c,d=st.columns(4)
+                valor=a.number_input('VALOR SEMANAL (R$) *',min_value=0.0,value=0.0,step=10.0,format='%.2f'); qtd=b.number_input('SEMANAS A GERAR *',min_value=1,max_value=400,value=4,step=1); caucao=c.number_input('CAUÇÃO PREVISTA (R$)',min_value=0.0,value=0.0,step=10.0,format='%.2f'); km=d.number_input('KM NA RETIRADA *',min_value=moto['km'],value=moto['km'],step=1)
+                obs=st.text_area('OBSERVAÇÕES')
+                st.caption('MODALIDADE: SEMANAL • PODERÁ PRORROGAR E GERAR NOVAS PARCELAS POSTERIORMENTE.')
+                salvar=st.form_submit_button('REGISTRAR LOCAÇÃO',type='primary',width='stretch')
+            if salvar: op(lambda:db.criar_locacao(AUTOR,cli['id'],moto['id'],inicio,fim,'SEMANAL',centavos(valor),centavos(caucao),venc,qtd,km,obs),'LOCAÇÃO REGISTRADA E PARCELAS GERADAS COM SUCESSO.')
+    with t3:
+        r=select_reg('SELECIONE O CONTRATO',rows,locacao_desc,'gerenciar_loc')
+        if not r: st.info('NENHUM CONTRATO CADASTRADO.')
+        else:
+            ps=[p for p in db.parcelas() if p['locacao_id']==r['id']]
+            st.subheader(locacao_desc(r)); a,b,c=st.columns(3); a.metric('VALOR SEMANAL',moeda(r['valor'])); b.metric('CAUÇÃO PREVISTA',moeda(r['caucao'])); c.metric('RETIRADA',br(r['inicio']))
+            st.write(f"MOTO: **{r['marca']} {r['modelo']}**  |  KM DE SAÍDA: **{r['km_saida']:,}**".replace(',','.'))
+            if r['observacoes']: st.write('OBSERVAÇÕES: '+r['observacoes'])
+            if ADMIN:
+                tabela(parcelas_tab(ps))
+            else:
+                tabela([{'PARCELA':p['numero'],'VENCIMENTO':br(p['vencimento']),'VALOR PREVISTO':moeda(p['valor']),'CANCELADA':'SIM' if p['cancelada'] else 'NÃO'} for p in ps])
+            dados=[{'CAMPO':k,'INFORMAÇÃO':v} for k,v in [('CONTRATO',f"#{r['id']:06d}"),('LOCATÁRIO',r['cliente']),('CPF/CNPJ',r['cpf']),('TELEFONE',r['telefone']),('VEÍCULO',f"{r['marca']} {r['modelo']} — {r['placa']}"),('DATA DE RETIRADA',br(r['inicio'])),('PREVISÃO DE DEVOLUÇÃO',br(r['previsao_fim'])),('VALOR SEMANAL',moeda(r['valor'])),('1º VENCIMENTO',br(r['vencimento_inicial'])),('CAUÇÃO PREVISTA',moeda(r['caucao'])),('KM DE SAÍDA',r['km_saida']),('SITUAÇÃO',r['status']),('OBSERVAÇÕES',r['observacoes'])]]
+            st.download_button('GERAR FICHA DE LOCAÇÃO (PDF)',pdf_tabela(EMPRESA,'FICHA DE LOCAÇÃO — CONTROLE OPERACIONAL',['CAMPO','INFORMAÇÃO'],dados,nota='DOCUMENTO DE CONTROLE INTERNO. NÃO SUBSTITUI UM CONTRATO JURÍDICO ASSINADO.'),file_name=f'locacao_{r["id"]:06d}.pdf',mime='application/pdf',key='ficha_loc')
+            if r['status']=='ATIVA':
+                st.divider(); a,b=st.columns(2)
+                with a:
+                    with st.form('prorroga_'+str(r['id'])):
+                        st.subheader('PRORROGAR LOCAÇÃO')
+                        qtd=st.number_input('SEMANAS ADICIONAIS',1,400,4,1); pr=st.form_submit_button('GERAR NOVAS PARCELAS',type='primary',width='stretch')
+                    if pr: op(lambda:db.estender(AUTOR,r['id'],qtd),'LOCAÇÃO PRORROGADA COM SUCESSO.')
+                with b:
+                    m=next(m for m in db.frota() if m['id']==r['moto_id'])
+                    with st.form('encerra_'+str(r['id'])):
+                        st.subheader('REGISTRAR DEVOLUÇÃO')
+                        fim=st.date_input('DATA DA DEVOLUÇÃO',value=hoje(),format='DD/MM/YYYY'); km=st.number_input('KM DE DEVOLUÇÃO',min_value=m['km'],value=m['km'],step=1); cancel=st.checkbox('CANCELAR PARCELAS FUTURAS SEM PAGAMENTO',value=True); enc=st.form_submit_button('ENCERRAR LOCAÇÃO',type='primary',width='stretch')
+                    if enc: op(lambda:db.encerrar(AUTOR,r['id'],fim,km,cancel),'LOCAÇÃO ENCERRADA. FROTA ATUALIZADA.')
+                if ADMIN:
+                    with st.expander('CANCELAR LOCAÇÃO'):
+                        confirma=st.checkbox('CONFIRMO O CANCELAMENTO DESTE CONTRATO.',key='cancel_conf_'+str(r['id']))
+                        if st.button('CANCELAR CONTRATO',disabled=not confirma): op(lambda:db.cancelar_locacao(AUTOR,r['id']),'CONTRATO CANCELADO E PARCELAS CANCELADAS.')
+
+
+def financeiro_page():
+    header('FINANCEIRO','CONTROLE SEMANAL DE COBRANÇAS, RECEBIMENTOS E INADIMPLÊNCIA.')
+    p=db.parcelas(); g=db.pagamentos()
+    a,b,c=st.columns(3); a.metric('TOTAL A RECEBER',moeda(sum(r['saldo'] for r in p))); b.metric('EM ATRASO',moeda(sum(r['saldo'] for r in p if r['situacao']=='VENCIDA'))); c.metric('TOTAL RECEBIDO',moeda(sum(r['valor'] for r in g if not r['estornado'])))
+    t1,t2,t3=st.tabs(['PARCELAS E DÉBITOS','REGISTRAR RECEBIMENTO','RECEBIMENTOS E ESTORNOS'])
+    with t1:
+        a,b=st.columns(2); termo=a.text_input('PESQUISAR POR CPF/CNPJ, LOCATÁRIO OU PLACA',key='busca_fin'); sit=b.selectbox('SITUAÇÃO',['TODAS','A VENCER','VENCIDA','PARCIAL','PAGA','CANCELADA'])
+        a,b=st.columns(2); ini=a.date_input('VENCIMENTO INICIAL',value=None,format='DD/MM/YYYY'); fim=b.date_input('VENCIMENTO FINAL',value=None,format='DD/MM/YYYY')
+        arr=[r for r in busca(p,termo,['cpf','cliente','placa']) if (sit=='TODAS' or r['situacao']==sit) and (not ini or r['vencimento']>=str(ini)) and (not fim or r['vencimento']<=str(fim))]; tabela(parcelas_tab(arr))
+    with t2:
+        termo=st.text_input('LOCALIZAR DÉBITO POR CPF/CNPJ OU PLACA',key='busca_baixa'); aberto=[r for r in busca(p,termo,['cpf','cliente','placa']) if r['saldo']>0]
+        r=select_reg('PARCELA EM ABERTO',aberto,lambda r:f"{r['cliente']} | {r['placa']} | PARC. {r['numero']} | {br(r['vencimento'])} | SALDO {moeda(r['saldo'])}",'baixa_parcela')
+        if r:
+            a,b,c=st.columns(3); a.metric('VALOR DA PARCELA',moeda(r['valor'])); b.metric('JÁ RECEBIDO',moeda(r['recebido'])); c.metric('SALDO',moeda(r['saldo']))
+            with st.form('recebe_'+str(r['id']),clear_on_submit=True):
+                a,b,c=st.columns(3); val=a.number_input('VALOR RECEBIDO (R$)',min_value=0.01,max_value=r['saldo']/100,value=r['saldo']/100,step=0.01,format='%.2f'); data=b.date_input('DATA DO RECEBIMENTO',value=hoje(),max_value=hoje(),format='DD/MM/YYYY'); forma=c.selectbox('FORMA DE PAGAMENTO',['PIX','DINHEIRO','TRANSFERÊNCIA','CARTÃO','BOLETO','OUTROS']); obs=st.text_area('OBSERVAÇÕES'); salvar=st.form_submit_button('REGISTRAR BAIXA',type='primary',width='stretch')
+            if salvar: op(lambda:db.receber(AUTOR,r['id'],data,centavos(val),forma,obs),'RECEBIMENTO REGISTRADO COM SUCESSO.')
+        else: st.info('NENHUM SALDO EM ABERTO ENCONTRADO.')
+    with t3:
+        termo=st.text_input('PESQUISAR RECEBIMENTOS',key='busca_pg'); arr=busca(g,termo,['cliente','cpf','placa']); tabela(pag_tab(arr))
+        r=select_reg('SELECIONE UM RECEBIMENTO',[r for r in arr if not r['estornado']],lambda r:f"{r['id']} — {r['cliente']} — {br(r['data'])} — {moeda(r['valor'])}",'pg_sel')
+        if r:
+            rec=[{'CAMPO':k,'INFORMAÇÃO':v} for k,v in [('COMPROVANTE',r['id']),('LOCATÁRIO',r['cliente']),('PLACA',r['placa']),('CONTRATO',r['locacao_id']),('PARCELA',r['numero']),('DATA',br(r['data'])),('VALOR RECEBIDO',moeda(r['valor'])),('FORMA',r['forma'])]]
+            st.download_button('GERAR RECIBO DE PAGAMENTO (PDF)',pdf_tabela(EMPRESA,'RECIBO DE PAGAMENTO',['CAMPO','INFORMAÇÃO'],rec),file_name=f'recibo_{r["id"]}.pdf',mime='application/pdf',key='recibo_pg')
+            with st.expander('ESTORNAR RECEBIMENTO'):
+                confirma=st.checkbox('CONFIRMO O ESTORNO. O SALDO DA PARCELA SERÁ RESTABELECIDO.',key='est_conf_'+str(r['id']))
+                if st.button('ESTORNAR',disabled=not confirma): op(lambda:db.estornar(AUTOR,r['id']),'RECEBIMENTO ESTORNADO COM SUCESSO.')
+
+
+def manutencao_page():
+    header('MANUTENÇÃO','ORDENS DE SERVIÇO E ACOMPANHAMENTO DOS CUSTOS DA FROTA.')
+    rows=db.manutencoes(); motos=db.frota()
+    t1,t2,t3=st.tabs(['ORDENS DE SERVIÇO','NOVA MANUTENÇÃO','CONCLUIR MANUTENÇÃO'])
+    with t1:
+        a,b=st.columns(2); termo=a.text_input('PESQUISAR POR PLACA',key='busca_manut'); sit=b.selectbox('SITUAÇÃO',['TODAS','ABERTA','CONCLUÍDA']); tabela(manut_tab([r for r in busca(rows,termo,['placa','descricao','fornecedor']) if sit=='TODAS' or r['status']==sit]))
+    with t2:
+        m=select_reg('MOTO',motos,lambda r:f"{r['placa']} — {r['modelo']} / {r['situacao']}",'manut_moto')
+        if m:
+            with st.form('manut_'+str(m['id']),clear_on_submit=True):
+                a,b,c=st.columns(3); data=a.date_input('DATA DE ABERTURA',value=hoje(),max_value=hoje(),format='DD/MM/YYYY'); km=b.number_input('KM',min_value=m['km'],value=m['km'],step=1); custo=c.number_input('CUSTO ESTIMADO (R$)',min_value=0.0,step=10.0,format='%.2f'); desc=st.text_area('SERVIÇO / DESCRIÇÃO *'); forn=st.text_input('OFICINA / PRESTADOR'); bloq=st.checkbox('BLOQUEAR MOTO PARA NOVAS LOCAÇÕES',value=m['situacao']!='ALUGADA'); salvar=st.form_submit_button('ABRIR ORDEM DE SERVIÇO',type='primary',width='stretch')
+            if salvar: op(lambda:db.abrir_manutencao(AUTOR,m['id'],data,km,desc,forn,centavos(custo),bloq),'ORDEM DE SERVIÇO ABERTA COM SUCESSO.')
+        else: st.info('CADASTRE UMA MOTO PRIMEIRO.')
+    with t3:
+        r=select_reg('ORDEM ABERTA',[r for r in rows if r['status']=='ABERTA'],lambda r:f"#{r['id']} — {r['placa']} — {r['descricao']}",'fecha_manut')
+        if r:
+            with st.form('fecha_form_'+str(r['id'])):
+                a,b=st.columns(2); data=a.date_input('DATA DA CONCLUSÃO',value=hoje(),min_value=datas(r['abertura']),max_value=hoje(),format='DD/MM/YYYY'); custo=b.number_input('CUSTO FINAL (R$)',min_value=0.0,value=r['custo']/100,step=10.0,format='%.2f'); salvar=st.form_submit_button('CONCLUIR ORDEM DE SERVIÇO',type='primary',width='stretch')
+            if salvar: op(lambda:db.fechar_manutencao(AUTOR,r['id'],data,centavos(custo)),'MANUTENÇÃO CONCLUÍDA. FROTA ATUALIZADA.')
+        else: st.info('NENHUMA ORDEM DE SERVIÇO ABERTA.')
+
+
+def multas_page():
+    header('MULTAS','INFRAÇÕES, RESPONSÁVEIS, PAGAMENTOS E REEMBOLSOS.')
+    rows=db.multas(); motos=db.frota(); locs=db.locacoes()
+    t1,t2,t3=st.tabs(['CONSULTAR MULTAS','CADASTRAR MULTA','ATUALIZAR PAGAMENTO'])
+    with t1:
+        termo=st.text_input('PESQUISAR POR PLACA, PROTOCOLO OU LOCATÁRIO',key='busca_multas'); tabela(multa_tab(busca(rows,termo,['placa','protocolo','cliente'])))
+    with t2:
+        m=select_reg('MOTO',motos,lambda r:f"{r['placa']} — {r['modelo']}",'multa_moto')
+        if m:
+            locmap={l['id']:l for l in locs if l['moto_id']==m['id'] and l['status']!='CANCELADA'}
+            li=st.selectbox('VINCULAR CONTRATO RESPONSÁVEL (OPCIONAL)',[None,*locmap],format_func=lambda x:'NÃO VINCULAR' if x is None else locacao_desc(locmap[x]),key='multa_loc')
+            with st.form('multa_'+str(m['id']),clear_on_submit=True):
+                a,b,c=st.columns(3); data=a.date_input('DATA DA INFRAÇÃO',value=hoje(),max_value=hoje(),format='DD/MM/YYYY'); venc=b.date_input('VENCIMENTO',value=None,format='DD/MM/YYYY'); valor=c.number_input('VALOR (R$)',min_value=0.0,step=10.0,format='%.2f'); prot=st.text_input('AUTO DE INFRAÇÃO / PROTOCOLO'); desc=st.text_area('DESCRIÇÃO *'); obs=st.text_area('OBSERVAÇÕES'); salvar=st.form_submit_button('SALVAR MULTA',type='primary',width='stretch')
+            if salvar: op(lambda:db.criar_multa(AUTOR,m['id'],li,data,venc,prot,desc,centavos(valor),obs))
+        else: st.info('CADASTRE UMA MOTO PRIMEIRO.')
+    with t3:
+        r=select_reg('SELECIONE A MULTA',rows,lambda r:f"#{r['id']} — {r['placa']} — {br(r['data_infracao'])} — {moeda(r['valor'])}",'multa_pg')
+        if r:
+            st.caption('INFORME O TOTAL ACUMULADO PAGO E O TOTAL REEMBOLSADO; A DATA REFERE-SE AO TOTAL REGISTRADO.')
+            with st.form('multa_pg_'+str(r['id'])):
+                a,b=st.columns(2); pago=a.number_input('TOTAL PAGO PELA LOCADORA (R$)',min_value=0.0,value=r['valor_pago']/100,step=10.0,format='%.2f'); dp=b.date_input('DATA DO PAGAMENTO',value=datas(r['data_pagamento']),format='DD/MM/YYYY'); reemb=a.number_input('TOTAL REEMBOLSADO PELO LOCATÁRIO (R$)',min_value=0.0,value=r['reembolso']/100,step=10.0,format='%.2f'); dr=b.date_input('DATA DO REEMBOLSO',value=datas(r['data_reembolso']),format='DD/MM/YYYY'); salvar=st.form_submit_button('SALVAR ATUALIZAÇÃO',type='primary',width='stretch')
+            if salvar: op(lambda:db.atualizar_multa(AUTOR,r['id'],centavos(pago),dp,centavos(reemb),dr))
+        else: st.info('NENHUMA MULTA CADASTRADA.')
+
+
+def relatorios_page():
+    header('RELATÓRIOS GERENCIAIS','CONSULTAS, FILTROS E EXPORTAÇÃO EM PDF OU CSV.')
+    tipo=st.selectbox('SELECIONE O RELATÓRIO',['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','MULTAS','RESULTADO FINANCEIRO'])
+    cols=[]; res=[]; resumo=[]; nota=None
+    if tipo=='FROTA':
+        s=st.selectbox('SITUAÇÃO',['TODAS','DISPONÍVEL','ALUGADA','EM MANUTENÇÃO','INATIVA']); arr=[r for r in db.frota() if s=='TODAS' or r['situacao']==s]; res=motos_tab(arr); cols=['PLACA','MARCA','MODELO','ANO','COR','KM','SITUAÇÃO']
+    elif tipo=='LOCATÁRIOS':
+        res=clientes_tab(db.read('SELECT * FROM clientes ORDER BY nome')); cols=['CÓDIGO','NOME','CPF/CNPJ','TELEFONE','CNH','VALIDADE CNH','SITUAÇÃO']
+    else:
+        a,b=st.columns(2); ini=a.date_input('DATA INICIAL',value=hoje().replace(day=1),format='DD/MM/YYYY'); fim=b.date_input('DATA FINAL',value=hoje(),format='DD/MM/YYYY')
+        if ini>fim: st.error('A DATA INICIAL NÃO PODE SER POSTERIOR À FINAL.'); return
+        dentro=lambda v:bool(v) and str(ini)<=v<=str(fim)
+        resumo.append(f'PERÍODO: {br(ini)} A {br(fim)}')
+        if tipo=='CONTRATOS':
+            s=st.selectbox('SITUAÇÃO',['TODAS','ATIVA','ENCERRADA','CANCELADA']); arr=[r for r in db.locacoes() if dentro(r['inicio']) and (s=='TODAS' or r['status']==s)]; res=locacoes_tab(arr); cols=['CONTRATO','LOCATÁRIO','PLACA','INÍCIO','PREV. DEVOLUÇÃO','DEVOLUÇÃO','VALOR / SEMANA','SITUAÇÃO']
+        elif tipo=='PARCELAS E INADIMPLÊNCIA':
+            s=st.selectbox('SITUAÇÃO',['TODAS','VENCIDA','A VENCER','PARCIAL','PAGA','CANCELADA']); arr=[r for r in db.parcelas() if dentro(r['vencimento']) and (s=='TODAS' or r['situacao']==s)]; res=parcelas_tab(arr); cols=['CONTRATO','PARCELA','LOCATÁRIO','PLACA','VENCIMENTO','VALOR','RECEBIDO','SALDO','SITUAÇÃO']; resumo.append('SALDO A RECEBER: '+moeda(sum(r['saldo'] for r in arr)))
+        elif tipo=='RECEBIMENTOS':
+            arr=[r for r in db.pagamentos() if dentro(r['data']) and not r['estornado']]; res=pag_tab(arr); cols=['COMPROVANTE','CONTRATO','PARCELA','LOCATÁRIO','PLACA','DATA','VALOR','FORMA','SITUAÇÃO']; resumo.append('TOTAL RECEBIDO: '+moeda(sum(r['valor'] for r in arr)))
+        elif tipo=='MANUTENÇÃO':
+            arr=[r for r in db.manutencoes() if dentro(r['abertura'])]; res=manut_tab(arr); cols=['ORDEM','PLACA','ABERTURA','CONCLUSÃO','DESCRIÇÃO','FORNECEDOR','KM','CUSTO','SITUAÇÃO']; resumo.append('CUSTOS REGISTRADOS (INCLUINDO ESTIMATIVAS DE ORDENS ABERTAS): '+moeda(sum(r['custo'] for r in arr)))
+        elif tipo=='MULTAS':
+            arr=[r for r in db.multas() if dentro(r['data_infracao'])]; res=multa_tab(arr); cols=['MULTA','PLACA','LOCATÁRIO','INFRAÇÃO','VENCIMENTO','DESCRIÇÃO','VALOR','PAGO','REEMBOLSO','SITUAÇÃO']
+        elif tipo=='RESULTADO FINANCEIRO':
+            receb=sum(r['valor'] for r in db.pagamentos() if not r['estornado'] and dentro(r['data'])); manut=sum(r['custo'] for r in db.manutencoes() if r['status']=='CONCLUÍDA' and dentro(r['fechamento'])); multas=db.multas(); multa=sum(r['valor_pago'] for r in multas if dentro(r['data_pagamento'])); reemb=sum(r['reembolso'] for r in multas if dentro(r['data_reembolso'])); total=receb+reemb-manut-multa
+            a,b,c=st.columns(3); a.metric('ENTRADAS REGISTRADAS',moeda(receb+reemb)); b.metric('SAÍDAS REGISTRADAS',moeda(manut+multa)); c.metric('RESULTADO OPERACIONAL',moeda(total))
+            res=[{'MOVIMENTO':k,'VALOR':moeda(v)} for k,v in [('LOCAÇÕES RECEBIDAS',receb),('REEMBOLSOS DE MULTAS',reemb),('MANUTENÇÕES CONCLUÍDAS',-manut),('MULTAS PAGAS',-multa),('RESULTADO OPERACIONAL',total)]]; cols=['MOVIMENTO','VALOR']; nota='RESULTADO OPERACIONAL DOS LANÇAMENTOS REGISTRADOS: NÃO É LUCRO CONTÁBIL. NÃO INCLUI CAUÇÕES, TRIBUTOS, DEPRECIAÇÃO OU OUTRAS DESPESAS NÃO CADASTRADAS. MANUTENÇÕES SÃO CONSIDERADAS NA CONCLUSÃO, NÃO NECESSARIAMENTE NO PAGAMENTO.'
+    resumo.append(f'REGISTROS: {len(res)}')
+    for s in resumo: st.caption(s)
+    tabela(res,cols)
+    if nota: st.info(nota)
+    exportar(tipo,res,cols,'relatorio_'+str(['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','MULTAS','RESULTADO FINANCEIRO'].index(tipo)),resumo,nota)
+
+
+def usuarios_page():
+    header('GESTÃO DE USUÁRIOS','CONTROLE DE ACESSO E HISTÓRICO DE ALTERAÇÕES.')
+    rows=db.read('SELECT id,usuario,nome,perfil,ativo FROM usuarios ORDER BY usuario')
+    t1,t2,t3,t4=st.tabs(['USUÁRIOS','NOVO USUÁRIO','EDITAR USUÁRIO / SENHA','AUDITORIA'])
+    with t1: tabela([{'USUÁRIO':r['usuario'],'NOME':r['nome'],'PERFIL':r['perfil'],'SITUAÇÃO':'ATIVO' if r['ativo'] else 'INATIVO'} for r in rows])
+    def form_user(r=None):
+        r=r or {}
+        with st.form('user_'+str(r.get('id','novo')),clear_on_submit=not r):
+            a,b=st.columns(2); login=a.text_input('USUÁRIO',r.get('usuario','')); nome=b.text_input('NOME COMPLETO',r.get('nome','')); a,b=st.columns(2); perfil=a.selectbox('PERFIL',['OPERADOR','ADMINISTRADOR'],index=1 if r.get('perfil')=='ADMINISTRADOR' else 0); senha=b.text_input('NOVA SENHA (MÍN. 10 CARACTERES)',type='password'); ativo=st.checkbox('USUÁRIO ATIVO',value=bool(r.get('ativo',1))); salvar=st.form_submit_button('SALVAR USUÁRIO',type='primary',width='stretch')
+        if salvar: op(lambda:db.salvar_usuario(AUTOR,login,nome,perfil,senha or None,r.get('id'),ativo))
+    with t2: form_user()
+    with t3:
+        r=select_reg('SELECIONE O USUÁRIO',rows,lambda r:f"{r['usuario']} — {r['nome']}",'user_edit')
+        if r: form_user(r)
+    with t4:
+        termo=st.text_input('PESQUISAR POR USUÁRIO OU AÇÃO',key='audit_search'); logs=busca(db.read('SELECT * FROM auditoria ORDER BY id DESC LIMIT 1000'),termo,['usuario','acao','detalhe']); tabela([{'DATA E HORA':dt.datetime.fromisoformat(r['criado_em']).astimezone(__import__('zoneinfo').ZoneInfo('America/Sao_Paulo')).strftime('%d/%m/%Y %H:%M:%S'),'USUÁRIO':r['usuario'],'AÇÃO':r['acao'],'DETALHE':r['detalhe']} for r in logs])
+
+paginas={'VISÃO GERAL':dashboard,'FROTA DE MOTOS':frota_page,'LOCATÁRIOS':clientes_page,'CONTRATOS DE LOCAÇÃO':locacoes_page}
+if ADMIN:
+    paginas.update({'FINANCEIRO':financeiro_page,'MANUTENÇÃO':manutencao_page,'MULTAS':multas_page,'RELATÓRIOS GERENCIAIS':relatorios_page,'GESTÃO DE USUÁRIOS':usuarios_page})
+
+if st.session_state.get('pagina') not in paginas: st.session_state.pagina='VISÃO GERAL'
+with st.sidebar:
+    st.markdown('<div class="supera-logo">SUPERA<span>.</span></div><div class="supera-sub">LOCADORA DE MOTOS</div>',unsafe_allow_html=True)
+    st.caption('GESTÃO OPERACIONAL')
+    for nome in paginas:
+        if st.button(nome,key='nav_'+nome,type='primary' if st.session_state.pagina==nome else 'secondary',width='stretch'):
+            st.session_state.pagina=nome; st.rerun()
+    st.divider()
+    st.markdown(f'**{usuario["nome"]}**')
+    st.caption(usuario['perfil'])
+    if st.button('SAIR',width='stretch'): st.session_state.clear(); st.rerun()
+    st.caption('LOCADORA SUPERA • V1.0')
+
+if msg:=st.session_state.pop('flash',None): st.success(msg)
+paginas[st.session_state.pagina]()
