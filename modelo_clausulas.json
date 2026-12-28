@@ -1,0 +1,548 @@
+{
+  "1": {
+    "titulo": "CLÁUSULA 1ª - IDENTIFICAÇÃO DAS PARTES CONTRATANTES",
+    "itens": [
+      {
+        "num": "1.0",
+        "texto": "Pelo presente instrumento particular de contrato de contratação com promessa de venda de motocicleta, de um lado:",
+        "bullets": []
+      },
+      {
+        "num": "1.1",
+        "texto": "LOCADOR: NOME, nacionalidade, estado civil, profissão, inscrito no CPF sob o nº. XXXXXX, portador do RG nº. XXXXX, expedido por SSP /DF, residente e domiciliado em endereço – Distrito Federal CEP xxxxxxxx.",
+        "bullets": []
+      },
+      {
+        "num": "1.2",
+        "texto": "LOCATÁRIO: (Nome do Locatário), (Nacionalidade), (Estado Civil), (Profissão), Carteira de Identidade nº (xxx), C.P. F. nº (xxx), residente e domiciliado na Rua (xxx), nº (xxx), bairro (xxx), Cep (xxx), Cidade (xxx), no Estado (xxx).",
+        "bullets": []
+      },
+      {
+        "num": "1.3",
+        "texto": "As partes acima identificadas têm, entre si, justo e acertado o presente Contrato de Locação de motocicleta por prazo determinado, que se regerá pelas cláusulas seguintes e pelas condições descritas no presente.",
+        "bullets": []
+      },
+      {
+        "num": "1.4",
+        "texto": "FIADOR: (Nome do Fiador), (Nacionalidade), (Estado Civil), (Profissão), Carteira de Identidade nº (xxx), C.P. F. nº (xxx), residente e domiciliado na Rua (xxx), nº (xxx), bairro (xxx), Cep (xxx), Cidade (xxx), no Estado (xxx).",
+        "bullets": []
+      },
+      {
+        "num": "1.5",
+        "texto": "O FIADOR declara, sob as penas da lei, que possui plena capacidade financeira para cumprir as obrigações aqui assumidas, isentando o LOCADOR de qualquer responsabilidade por eventuais prejuízos decorrentes de sua insolvência posterior.",
+        "bullets": []
+      },
+      {
+        "num": "1.6",
+        "texto": "O FIADOR , devidamente atualizado neste instrumento, compromete-se a responder solidariamente com o LOCATÁRIO por todas as obrigações assumidas no presente contrato de contratação, nos termos do art. 827 do Código Civil Brasileiro . Desta forma, o FIADOR obriga-se a pagar ao LOCADOR quaisquer subsídios decorrentes deste contrato, incluindo, mas não se limitando a:",
+        "bullets": [
+          "Pagamento de aluguéis vencidos e vencedores;",
+          "Multas contratuais e indenizações por descumprimento de cláusulas;",
+          "Danos causados à motocicleta durante o período de locação;",
+          "Despesas relacionadas a multas de trânsito, IPVA, seguro obrigatório (DPVAT) e outras encargos legais atribuídas ao veículo;",
+          "Quaisquer outras obrigações previstas neste contrato ou decorrentes da legislação aplicável."
+        ]
+      },
+      {
+        "num": "1.7",
+        "texto": "Nos termos do art. 836 do Código Civil , caso o FIADOR efetue o pagamento de quaisquer obrigações inadimplentes pelo LOCATÁRIO, este adquirirá o direito de regresso contra o LOCATÁRIO, podendo exigir o reembolso integral dos valores despendidos, acrescidos de eventuais correções monetárias e juros legais.",
+        "bullets": []
+      },
+      {
+        "num": "1.8",
+        "texto": "O FIADOR renuncia expressamente a quaisquer defesas pessoais que possam obstaculizar o exercício dos direitos do LOCADOR, comprometendo-se a honrar as obrigações assumidas neste contrato tão logo sejam obrigatórias, independentemente da execução prévia contra o LOCATÁRIO.",
+        "bullets": []
+      }
+    ]
+  },
+  "2": {
+    "titulo": "CLÁUSULA 2ª - DO OBJETO DO CONTRATO E PRAZO DE LOCAÇÃO",
+    "itens": [
+      {
+        "num": "2.1",
+        "texto": "O LOCADOR concede ao LOCATÁRIO o direito de uso da motocicleta descrita abaixo, mediante pagamento de aluguel mensal, com promessa de venda ao final do prazo contratual, conforme condições disposições neste contrato.",
+        "bullets": []
+      },
+      {
+        "num": "2.2",
+        "texto": "Descrição da Motocicleta:",
+        "bullets": [
+          "Marca: [MARCA]",
+          "Modelo: [MODELO]",
+          "Ano/Modelo: [ANO/MODELO]",
+          "Cor: [COR]",
+          "Placa: [PLACA]",
+          "Chassi: [CHASSI]"
+        ]
+      },
+      {
+        "num": "2.3",
+        "texto": "O prazo de locação será de 36 (trinta e seis) meses , iniciando-se na data de assinatura deste contrato e encerrando-se em [DADOS FINAIS].",
+        "bullets": []
+      },
+      {
+        "num": "2.4",
+        "texto": "Durante este período, o LOCATÁRIO terá o direito exclusivo de uso da motocicleta, respeitadas as condições cláusulas neste contrato.",
+        "bullets": []
+      }
+    ]
+  },
+  "3": {
+    "titulo": "CLÁUSULA 3ª - PROMESSA DE VENDA",
+    "itens": [
+      {
+        "num": "3.1",
+        "texto": "Ao final do prazo de 36 meses, desde que o LOCATÁRIO tenha cumprido integralmente todas as obrigações contratuais, incluindo o pagamento pontual de todos os aluguéis, ele terá o direito de adquirir a motocicleta objeto deste contrato.",
+        "bullets": []
+      },
+      {
+        "num": "4.2",
+        "texto": "O preço final da motocicleta será equivalente ao valor residual previamente acordado entre as partes, no valor de R$ [VALOR RESIDUAL] , que deverá ser pago pelo LOCATÁRIO para formalizar a transferência de propriedade.",
+        "bullets": []
+      },
+      {
+        "num": "4.3",
+        "texto": "A transferência de propriedade será realizada mediante o pagamento do valor residual e a quitação de eventuais subsídios relacionados à motocicleta, tais como IPVA, licenciamento e seguro obrigatório.",
+        "bullets": []
+      },
+      {
+        "num": "4.4",
+        "texto": "A promessa de venda está condicionada ao cumprimento integral das cláusulas deste contrato, conforme disposto no artigo 1.417 do Código Civil Brasileiro (Lei nº 10.406/2002).",
+        "bullets": []
+      }
+    ]
+  },
+  "4": {
+    "titulo": "CLÁUSULA 4ª - DA DEVOLUÇÃO",
+    "itens": [
+      {
+        "num": "4.1",
+        "texto": "Ao término do contrato, o veículo deve ser devolvido em local, dia e hora indicado pelo LOCADOR, sob pena de multa de R$100,00 (cem reais) por dia.",
+        "bullets": []
+      },
+      {
+        "num": "4.2",
+        "texto": "O LOCATÁRIO deverá devolver o automóvel ao LOCADOR nas mesmas condições em que estava quando o recebeu, ou seja, em perfeitas condições de uso, respondendo pelos danos ou prejuízos causados.",
+        "bullets": []
+      },
+      {
+        "num": "4.3",
+        "texto": "A não devolução do veículo pelo LOCATÁRIO, após o término do contrato, ou notificação pelo LOCADOR configura crime de apropriação indébita conforme artigo 168 do código penal Brasileiro, com pena de reclusão de um a quatros anos de prisão e multa.",
+        "bullets": []
+      },
+      {
+        "num": "4.4",
+        "texto": "Se aplicam os termos de devolução em caso de quebra de contrato ou devolução solicitada pelo LOCADOR conforme previsto neste contrato.",
+        "bullets": []
+      }
+    ]
+  },
+  "5": {
+    "titulo": "CLÁUSULA 5ª - DA VISTORIA SEMANAL E MENSAL",
+    "itens": [
+      {
+        "num": "5.1",
+        "texto": "O LOCATÁRIO deverá apresentar o veículo uma vez por mês para a vistoria presencialmente em dia, hora e endereço previamente designado pelo LOCADOR dentro do Município de Fortaleza-CE.",
+        "bullets": []
+      },
+      {
+        "num": "5.2",
+        "texto": "A não apresentação do veículo para a vistoria presencial mensal supracitados acarretará ao Locatário uma multa de R$50,00 (cinquenta reais) por dia de atraso, caso ultrapasse 24 horas sem a apresentação do veículo o LOCADOR poderá solicitar a rescisão contratual.",
+        "bullets": []
+      },
+      {
+        "num": "5.3",
+        "texto": "A vistoria online semanalmente, ocorrerá juntamente com o comprovante de pagamento do aluguel, o LOCATÁRIO deverá enviar por whatsapp um vídeo mostrando a motocicleta em 360º, no vídeo deverá ser mostrado a traseira com a placa legível, lateral direito e esquerdo, e o painel com a kilometragem da moto.",
+        "bullets": []
+      },
+      {
+        "num": "5.4",
+        "texto": "A não apresentação do vídeo de vistoria semanal junto com o comprovante de pagamento da semana acarretará ao Locatário uma multa de R$20,00 (vinte reais) por dia de atraso, caso ultrapasse 2 dias corridos sem a apresentação do veículo o LOCADOR poderá solicitar a rescisão contratual.",
+        "bullets": []
+      },
+      {
+        "num": "5.5",
+        "texto": "Em caso de rescisão contratual o LOCATÁRIO deverá devolver o veículo em 48h, após esse prazo será configurado apropriação indébita para efeitos legais.",
+        "bullets": []
+      }
+    ]
+  },
+  "6": {
+    "titulo": "CLÁUSULA 6ª - DAS OBRIGAÇÕES DO LOCADOR",
+    "itens": [
+      {
+        "num": "6.1",
+        "texto": "O veículo objeto do presente contrato será submetido a manutenção preventiva periódica, ou em decorrência de problemas mecânicos e/ou elétricos aos quais o LOCATÁRIO não deu causa, em oficina mecânica designada pelo LOCADOR, nos termos a seguir:",
+        "bullets": []
+      },
+      {
+        "num": "6.2",
+        "texto": "Troca do Kit de tração: Sempre que houver barulho anormal e/ou apresentar desgaste excessivo;",
+        "bullets": []
+      },
+      {
+        "num": "6.3",
+        "texto": "Troca de Pneus quando estiver no nível do Tread Wear Indicator (TWI). Não é de responsabilidade do LOCADOR troca de pneu caso o mesmo seja rasgado ou danificado por mau uso, vandalismo ou outro evento sem ser o desgaste natural por uso em circulação com a motocicleta.",
+        "bullets": []
+      },
+      {
+        "num": "6.4",
+        "texto": "Caso alguma das manutenções supracitadas sejam necessárias antes ou durante o período estipulado, deverá ser arcada integralmente pelo LOCADOR, salvo nos casos em que o LOCATÁRIO tenha dado causa ao evento, por mau uso.",
+        "bullets": []
+      },
+      {
+        "num": "6.5",
+        "texto": "Os gastos decorrentes da manutenção preventiva periódica supracitada, bem como o valor pago pela mão de obra profissional que realizará o serviço serão custeados pelo LOCADOR.",
+        "bullets": []
+      },
+      {
+        "num": "6.6",
+        "texto": "Outras manutenções preventivas e troca de peças, bem como serviços de manutenção somente serão arcadas pelo LOCADOR caso o mesmo solicite e aprove o orçamento.",
+        "bullets": []
+      },
+      {
+        "num": "6.7",
+        "texto": "No caso de problemas mecânicos e/ou elétricos (quebra, defeito e/ou desgaste) percebidos em ocasião diversa da manutenção preventiva periódica, o LOCATÁRIO deverá informar imediatamente ao LOCADOR, bem como apresentar a MOTOCICLETA a este, no prazo de 24 horas, para reparo a ser realizado em oficina mecânica designada pelo LOCADOR.",
+        "bullets": []
+      },
+      {
+        "num": "6.8",
+        "texto": "O LOCADOR obriga-se a manter Proteção Veicular contratada para a motocicleta objeto do presente contrato, com proteção para terceiros limitada a R$10.000,00 (dez mil reais). Em caso de acionar o seguro veicular e houver despesas de franquia, taxas, tarifas, cotas de participação ou outras cobranças de proteção veicular estas despesas serão de responsabilidade do LOCATÁRIO.",
+        "bullets": []
+      },
+      {
+        "num": "6.9",
+        "texto": "É de responsabilidade do LOCADOR o pagamento do IPVA, Licenciamento, bem como do Seguro Obrigatório do veículo objeto deste presente contrato.",
+        "bullets": []
+      },
+      {
+        "num": "6.10",
+        "texto": "O LOCADOR não se obriga a disponibilizar veículo reserva e não se responsabiliza caso o LOCATÁRIO não possa dirigir devido a indisponibilidade do veículo.",
+        "bullets": []
+      }
+    ]
+  },
+  "7": {
+    "titulo": "CLÁUSULA 7ª - DAS OBRIGAÇÕES DO LOCATÁRIO",
+    "itens": [
+      {
+        "num": "7.1",
+        "texto": "É de responsabilidade do LOCATÁRIO a observância básica dos itens da motocicleta como a calibragem dos pneus, nível de óleo do motor, nível de fluido de freio, observância da marcação, sistema de iluminação e sinalização, entre outros.",
+        "bullets": []
+      },
+      {
+        "num": "7.2",
+        "texto": "Quaisquer danos/avarias ao veículo serão apurados durante as vistorias semanais e mensais, bem como ao final do contrato e os custos de reparação serão arcados pelo LOCATÁRIO.",
+        "bullets": []
+      },
+      {
+        "num": "7.3",
+        "texto": "Os custos de revisões reparatórias causadas pelo mau uso da motocicleta correrão por conta do LOCATÁRIO. Caso a bomba de combustível queime ou danifique por falta de combustível ou negligência quando o veículo estiver em posse do LOCATÁRIO, este deverá arcar com o valor integral da peça, mão de obra, reboque da motocicleta e demais despesas inerentes ao reparo.",
+        "bullets": []
+      },
+      {
+        "num": "7.4",
+        "texto": "É de responsabilidade do LOCATÁRIO o pagamento de quaisquer multas relativas às infrações de trânsito inerentes à utilização do veículo cometidas na vigência deste contrato.",
+        "bullets": []
+      },
+      {
+        "num": "7.5",
+        "texto": "O pagamento das multas pelo LOCATÁRIO deve ser feito imediatamente após a constatação na CNH Digital, bem como outro Sistema oficial do DETRAN, seja aplicativo ou site, independente de qualquer procedimento, seja transferência de pontos ou recursos.",
+        "bullets": []
+      },
+      {
+        "num": "7.6",
+        "texto": "Em caso de não pagamento da multa após 72 horas da notificação da multa pela CNH Digital e/ou sistema do DETRAN, o LOCADOR poderá rescindir este presente contrato e o LOCATÁRIO deverá entregar a motocicleta em dia, local e horário determinado pelo LOCADOR, e a não devolução do veículo será caracterizada como apropriação indébita.",
+        "bullets": []
+      },
+      {
+        "num": "7.7",
+        "texto": "O LOCATÁRIO concorda que o LOCADOR irá indicá-lo como condutor infrator responsável pelas infrações de trânsito apuradas durante a locação, nos termos da legislação de trânsito vigente.",
+        "bullets": []
+      },
+      {
+        "num": "7.8",
+        "texto": "O LOCATÁRIO deverá aceitar ser indicado como Condutor Principal no aplicativo CNH DIGITAL. Caso o LOCATÁRIO voluntariamente ou involuntariamente deixe de ser o condutor principal do veículo na CNH DIGITAL este contrato será automaticamente revogado, devendo o LOCATÁRIO informar o local onde está guardado o veículo para que o LOCADOR busque o mesmo, aplicando as multas previstas por quebra de contrato previsto.",
+        "bullets": []
+      },
+      {
+        "num": "7.9",
+        "texto": "Qualquer questionamento sobre eventual improcedência de infrações de trânsito deverá ser feito exclusivamente pelo LOCATÁRIO perante o órgão autuador.",
+        "bullets": []
+      },
+      {
+        "num": "7.10",
+        "texto": "Caso o LOCATÁRIO opte por recorrer da autuação e sendo o recurso vitorioso, o LOCADOR lhe fornecerá cópia da guia de pagamento para que o mesmo solicite reembolso ao órgão público.",
+        "bullets": []
+      },
+      {
+        "num": "7.11",
+        "texto": "Em ocorrendo multas acima mencionadas, quando a atuação da infração chegar ao LOCADOR, deverá o LOCATÁRIO comparecer em local e data estipulados pelo LOCADOR para a assinatura do auto de infração com o intuito de transferencia dos pontos para sua CNH, sob pena de pagar ao LOCADOR a quantia de R$ 300,00 (trezentos reais), em caso de perda do prazo para a transferência dos pontos.",
+        "bullets": []
+      },
+      {
+        "num": "7.12",
+        "texto": "Caso o veículo seja rebocado por estacionamento irregular, ou outra hipótese a qual tenha dado causa, o LOCATÁRIO deverá arcar com todos os custos necessários para a recuperação do veículo junto ao respectivo depósito público. O LOCATÁRIO deverá arcar também com multa contratual de R$30,00 (trinta reais) por dia pelo período que a moto estiver no depósito, a título de lucro cessante.",
+        "bullets": []
+      },
+      {
+        "num": "7.13",
+        "texto": "Caso a motocicleta não seja recuperada em 3 dias úteis após a apreensão, o LOCADOR poderá rescindir este contrato a fim de evitar prejuízos com diárias, taxas e depreciação da moto em depósito público.",
+        "bullets": []
+      },
+      {
+        "num": "7.14",
+        "texto": "É proibido o LOCATÁRIO acionar o serviço de Proteção Veicular do objeto deste contrato sem a expressa autorização do LOCADOR, sob pena de multa de R$200,00 (duzentos reais), além da obrigação de arcar com eventuais custos de reboques e/ou transportes necessários, caso o serviço de proteção veicular não mais os disponibilize devido ao limite de utilizações mensais deste serviço.",
+        "bullets": []
+      },
+      {
+        "num": "7.15",
+        "texto": "O LOCATÁRIO se responsabiliza por quaisquer acessórios do veículo que estiverem em sua posse, como por exemplo chave de ignição, documento do veículo, e outros. Caso algum acessório do veículo seja perdido ou danificado, o LOCATÁRIO deverá arcar com todos os custos necessários à reposição.",
+        "bullets": []
+      },
+      {
+        "num": "7.16",
+        "texto": "É proibido o LOCATÁRIO sair do perímetro urbano denominado Grande Fortaleza com o veículo objeto desse contrato sem a autorização expressa e por escrito do LOCADOR sob pena de multa de R$150,00 (cento e cinquenta reais), além do pagamento dos custos para o retorno do veículo para Fortaleza, bem como o pagamento de eventuais danos ocorridos com o veículo, inclusive caso fortuito e força maior.",
+        "bullets": []
+      },
+      {
+        "num": "7.17",
+        "texto": "Em caso de roubo/furto do veículo, o LOCATÁRIO deverá acionar imediatamente a POLÍCIA MILITAR pelo 190 informando os dados/características do veículo e informações sobre o roubo/furto, comunicar imediatamente ao LOCADOR, e posteriormente comparecer presencialmente a uma delegacia de Polícia Civil para lavrar o Boletim de Ocorrência. Também deverá enviar cópia do boletim ao LOCADOR para as devidas providências junto a seguradora do veículo.",
+        "bullets": []
+      },
+      {
+        "num": "7.18",
+        "texto": "O LOCATÁRIO se compromete a comparecer à sede da empresa de Proteção Veicular, ou outro local especificado pela mesma, a fim de cumprir com procedimento de indenização do veículo, podendo o LOCADOR reter o valor de caução durante o período de até 120 dias até que o LOCATÁRIO colabore fornecendo cópias de documentos e depoimentos necessários para a proteção veicular.",
+        "bullets": []
+      },
+      {
+        "num": "7.19",
+        "texto": "Caso o LOCATÁRIO se envolva em sinistros estando sob efeito de álcool/entorpecentes, ou se não fizer o teste de embriaguez requerido pela autoridade, deverá pagar ao LOCADOR o valor da tabela FIPE do veículo, caso a indenização da proteção veicular seja negada, e/ou com todos os custos inerentes da recuperação do veículo junto ao depósito, em caso de reboque.",
+        "bullets": []
+      },
+      {
+        "num": "7.20",
+        "texto": "O LOCATÁRIO deve manter as características originais do veículo, portanto a instalação de adesivos, pinturas especiais, equipamentos ou acessórios no veículo alugado está proibido, e caso seja realizado sem a autorização do LOCADOR a retirada e recuperação do veículo em seu estado original são de responsabilidade do LOCATÁRIO.",
+        "bullets": []
+      },
+      {
+        "num": "7.21",
+        "texto": "É de responsabilidade do LOCATÁRIO o pagamento e a troca do óleo do motor a cada 1.000 km rodados, de acordo com as especificações do fabricante do veículo. Será exigido foto do painel do veículo mostrando a quilometragem e a nota fiscal da compra e troca de óleo.",
+        "bullets": []
+      },
+      {
+        "num": "7.22",
+        "texto": "Aceitar que o LOCADOR promova, pelos meios processuais de que venha a dispor, o seu chamamento aos feitos judiciais promovidos por terceiros decorrentes de eventos com o veículo alugado, cabendo-lhe assumir o polo passivo nas demandas, inclusive quanto aos valores reclamado por terceiros e/ou para assegurar os direitos regressivos do LOCADOR. O LOCATÁRIO será responsável pelo pagamento de lucros cessantes que terceiros possam pleitear judicialmente em razão de conduta irregular do LOCATÁRIO.",
+        "bullets": []
+      }
+    ]
+  },
+  "8": {
+    "titulo": "CLÁUSULA 8ª - DAS OBRIGAÇÕES DECORRENTES DE COLISÕES E AVARIAS DO VEÍCULO",
+    "itens": [
+      {
+        "num": "8.1",
+        "texto": "É de responsabilidade do LOCATÁRIO o pagamento do reboque, taxas e reparos ao veículo objeto do presente contrato ou a veículos de outrem na ocorrência de acidentes e colisões sofridas na vigência do presente contrato quando não contempladas pela cobertura da proteção veicular contratada para este veículo, independente de dolo, culpa, negligencia, imprudência, imperícia do LOCATÁRIO.",
+        "bullets": []
+      },
+      {
+        "num": "8.2",
+        "texto": "Na ocorrência da necessidade do pagamento de cota de participação da proteção veicular a quantia será integralmente de responsabilidade do LOCATÁRIO.",
+        "bullets": []
+      },
+      {
+        "num": "8.3",
+        "texto": "Será de responsabilidade do LOCATÁRIO o pagamento de taxas e diárias para a liberação do veículo decorrentes de reboque realizado pelo Poder Público, nos casos supracitados.",
+        "bullets": []
+      },
+      {
+        "num": "8.4",
+        "texto": "A responsabilidade determinada nos itens supracitados permanece estabelecida, inclusive, caso o LOCATÁRIO não se encontre com o veículo objeto do presente contrato durante a vigência do mesmo.",
+        "bullets": []
+      }
+    ]
+  },
+  "9": {
+    "titulo": "CLÁUSULA 9ª - DO PAGAMENTO EM RAZÃO DA LOCAÇÃO DO VEÍCULO",
+    "itens": [
+      {
+        "num": "9.1",
+        "texto": "O LOCATÁRIO pagará ao LOCADOR por “pix” o valor de R$300,00 (trezentos reais), semanalmente realizado toda segunda-feira até às 23:59h sempre de forma antecipada ao período correspondente.",
+        "bullets": []
+      },
+      {
+        "num": "9.2",
+        "texto": "Fica estabelecido a chave PIX XXXXX como meio de depósito do pagamento do aluguel semanal.",
+        "bullets": []
+      },
+      {
+        "num": "9.3",
+        "texto": "Caso o pagamento seja feito após a data acordada, o valor sofrerá um acréscimo de R$10,00 (dez reais) a título de multa, e também um acréscimo de R$7,00 (sete reais) por dia de multa de atraso a título de juros.",
+        "bullets": []
+      },
+      {
+        "num": "9.4",
+        "texto": "Fica o LOCATÁRIO obrigado a encaminhar o comprovante de pagamento via PIX ao LOCADOR por whatsapp no dia do pagamento, valendo o mesmo como comprovante/recibo de pagamento.",
+        "bullets": []
+      }
+    ]
+  },
+  "10": {
+    "titulo": "CLÁUSULA 10ª - DA QUANTIA CAUÇÃO",
+    "itens": [
+      {
+        "num": "10.1",
+        "texto": "Estabelecem as partes, a QUANTIA CAUÇÃO no valor total de R$500,00 (quinhentos reais), a ser integralizada até o ato de retirada do veículo.",
+        "bullets": []
+      },
+      {
+        "num": "10.2",
+        "texto": "Ao término da vigência do presente contrato caberá ao LOCADOR restituir a integralidade da QUANTIA CAUÇÃO ao LOCATÁRIO no prazo de 30 dias úteis a contar da devolução do veículo por parte do LOCATÁRIO conforme as seguintes condições:",
+        "bullets": [
+          "A devolução do veículo em perfeito estado, em condições equivalentes a observada ao último checklist de vistoria e após vistoria feita por vídeo enviada para o whatsapp do LOCADOR.",
+          "A inexistência de aluguéis, multas de trânsito, ou multas por descumprimento contratual pendentes do LOCATÁRIO.",
+          "Após feita a manutenção necessária do veículo, caso haja necessidade.",
+          "Após descontados quaisquer outros débitos pendentes."
+        ]
+      },
+      {
+        "num": "10.3",
+        "texto": "Na hipótese de não estarem observadas as condições acima dispostas, poderá o LOCADOR utilizar-se da QUANTIA CAUÇÃO para adimplir eventuais débitos ou reparar danos causados ao veiculo que não decorram do desgaste natural e utilização adequada do bem, hipótese na qual só será de direito do LOCATÁRIO a quantia remanescente a tal utilização da quantia caução, se houver.",
+        "bullets": []
+      },
+      {
+        "num": "10.4",
+        "texto": "Os gastos com combustível do veículo deverão ser arcados integralmente pelo LOCATÁRIO, devendo sempre devolver o veículo com com o tanque de combustível cheio, igual quando a entrega do mesmo será realizada pelo LOCADOR com tanque cheio, sob pena de desconto na quantia caução do valor necessário a atingir tal quantidade de combustível.",
+        "bullets": []
+      },
+      {
+        "num": "10.5",
+        "texto": "Qualquer valor inerente à cobrança por passagem, estacionamento ou pedágio do veículo, durante a posse do LOCATÁRIO deverá por este ser arcado. Caso o LOCADOR seja cobrado por qualquer valor dessa natureza, o LOCATÁRIO deverá reembolsá-lo imediatamente.",
+        "bullets": []
+      },
+      {
+        "num": "10.6",
+        "texto": "Caso o veículo seja devolvido sujo, será cobrado os custos da lavagem no valor de R$20,00 (vinte reais), e também o valor de uma diária devido a motocicleta não poder ser utilizada nesse dia.",
+        "bullets": []
+      }
+    ]
+  },
+  "11": {
+    "titulo": "CLÁUSULA 11ª - DA VIGÊNCIA E RESCISÃO",
+    "itens": [
+      {
+        "num": "11.1",
+        "texto": "O presente contrato se inicia na data de sua assinatura com prazo mínimo de 30 dias de locação, após esse prazo a vigência é indeterminada, salvo manifestação de qualquer das partes em contrário, motivada por resilição ou descumprimento contratual ocasionado pela parte contrária.",
+        "bullets": []
+      },
+      {
+        "num": "11.2",
+        "texto": "Em caso de antecipação de devolução o LOCATÁRIO pagará multa no valor de 30% das diárias canceladas, sem quaisquer ônus ao LOCADOR.",
+        "bullets": []
+      },
+      {
+        "num": "11.3",
+        "texto": "É assegurado às partes a resilição do presente contrato a qualquer tempo, bastando para tanto, dar ciência à outra parte, cabendo ao locatário a devolução do veículo ao LOCADOR em local designado por este no seguinte prazo:",
+        "bullets": [
+          "48 horas a contar da comunicação do LOCADOR, no caso em que o LOCATÁRIO resilir o presente contrato.",
+          "48 horas a contar no momento que teve ciência da resilição, quando realizado pelo locador."
+        ]
+      },
+      {
+        "num": "11.4",
+        "texto": "O presente contrato poderá ser considerado rescindido de pleno direito do LOCADOR independente de qualquer notificação, a este, sem mais formalidades, providenciará a retomada do veículo, sem que isso enseje ao LOCATÁRIO qualquer direito de retenção, indenização ou devolução da quantia de caução, quando:",
+        "bullets": [
+          "O veículo não for devolvido na data, hora e local previamente ajustados;",
+          "Ocorrer uso inadequado do veículo",
+          "Ocorrer apresentação do veículo locado por autoridades competentes;",
+          "o LOCATÁRIO não quitar seus débitos nos respectivos vencimentos;"
+        ]
+      },
+      {
+        "num": "11.5",
+        "texto": "O LOCATÁRIO acumular uma divida superior a R$100,00 (cem reais) e não a quite imediatamente, caso no qual o veículo deverá ser entregue em local determinado pelo LOCADO, imediatamente, sob pena de multa de R$150,00 (cento e cinquenta reais por dia), salvo acordo contrário entre as partes.",
+        "bullets": []
+      },
+      {
+        "num": "11.6",
+        "texto": "Fica desde já pactuado a total inexistência de vínculo trabalhista entre as partes do presente contrato, sendo indevida qualquer incidência das obrigações previdenciárias, encargos sociais e trabalhistas, não havendo entre as partes qualquer tipo de subordinação e controle de relações de emprego.",
+        "bullets": []
+      },
+      {
+        "num": "11.7",
+        "texto": "Nos termos do artigo 265 do Código Civil Brasileiro inexiste solidariedade, seja contratual ou legal entre o LOCADOR e LOCATÁRIO, razão pela qual, com a locação e a efetiva retirada do veículo alugado, o LOCATÁRIO assume sua posse autônoma para todos os fins de direito, responsabilizando-se por eventuais indenizações decorrentes do uso e circulação do veículo, cuja responsabilidade perdurará até a efetiva devolução do veículo alugado.",
+        "bullets": []
+      }
+    ]
+  },
+  "12": {
+    "titulo": "CLÁUSULA 12ª - DA DEVOLUÇÃO DO VEÍCULO",
+    "itens": [
+      {
+        "num": "12.1",
+        "texto": "Ao término do contrato, o veículo deve ser devolvido em local, dia e hora indicado pelo LOCADOR, sob pena de multa de R$100,00 (cem reais) por dia.",
+        "bullets": []
+      },
+      {
+        "num": "12.2",
+        "texto": "A não devolução do veículo pelo LOCATÁRIO em até 48 horas após a notificação do LOCADOR configura crime de APROPRIAÇÃO INDÉBITA previsto em Legislação.",
+        "bullets": []
+      }
+    ]
+  },
+  "13": {
+    "titulo": "CLÁUSULA 13ª - DAS DISPOSIÇÕES GERAIS",
+    "itens": [
+      {
+        "num": "13.1",
+        "texto": "Quaisquer notificações e comunicações enviadas sob esse contrato podem ser realizadas de forma eletrônica (email ou whatsapp), escritas ou por correspondências com aviso de recebimento nos endereços do preâmbulo. Em havendo alteração do endereço ficam as partes obrigadas a fornecer tal informação.",
+        "bullets": []
+      },
+      {
+        "num": "13.2",
+        "texto": "Todos os valores, despesas e encargos da locação constituem dívidas líquidas e certas para pagamento à vista, passíveis de cobrança executiva.",
+        "bullets": []
+      },
+      {
+        "num": "13.3",
+        "texto": "Eventuais tolerâncias do LOCADOR para com o LOCATÁRIO no cumprimento das obrigações ajustadas neste contrato constituem mera liberalidade, não importando em hipótese alguma em novação ou renúncia, permanecendo íntegras as cláusulas e condições aqui contratadas.",
+        "bullets": []
+      },
+      {
+        "num": "13.4",
+        "texto": "O LOCATÁRIO autoriza o LOCADOR a coletar, usar e divulgar a sua imagem para fins de cadastro, defesa e/ou promoção.",
+        "bullets": []
+      },
+      {
+        "num": "13.5",
+        "texto": "O LOCATÁRIO concorda que a sua assinatura no contrato implica ciência e adesão por si, seus herdeiros/sucessores a estas cláusulas.",
+        "bullets": []
+      },
+      {
+        "num": "13.6",
+        "texto": "Fica eleito o foro desta cidade e comarca de Fortaleza - CE, como competência para dirimir quaisquer questões que possam advir na aplicação do presente contrato, por mais privilegiado que seja ou venha a ser, qualquer foro.",
+        "bullets": []
+      },
+      {
+        "num": "13.7",
+        "texto": "E, por estarem assim, justas e contratadas, as partes firmam o presente instrumento em duas vias iguais de teor e forma, para que produzam seus efeitos legais, após ter lido o seu conteúdo e ter sido claramente entendido e aceito.",
+        "bullets": []
+      },
+      {
+        "num": "13.8",
+        "texto": "O automóvel, objeto deste contrato, será utilizado exclusivamente pelo LOCATÁRIO, não sendo permitido sub-rogar para terceiros os direitos por ele obtidos através do presente contrato, nem permitir que outra pessoa conduza o referido veículo sem a inequívoca e expressa autorização do LOCADOR, sob pena de rescisão contratual, multa de R$ 500,00 (quinhentos reais) bem como responsabilização total por qualquer ato ou dano em relação ao veículo, inclusive os provenientes de caso fortuito ou força maior.",
+        "bullets": []
+      },
+      {
+        "num": "13.9",
+        "texto": "O veículo permanecerá em posse do LOCATÁRIO por período integral, de segunda a domingo. O LOCATÁRIO responsabiliza se em guardá-lo em garagem ou local seguro.",
+        "bullets": []
+      },
+      {
+        "num": "PARÁGRAFO ÚNICO",
+        "texto": "Os dados pessoais e empresariais presentes nesse contrato serão usados exclusivamente para fins contratuais e todos protegidos em conformidade com a LGPD (Lei nº 13.709/2018), não sendo permitida a divulgação ou utilização para outros fins.",
+        "bullets": []
+      }
+    ]
+  }
+}

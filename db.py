@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import hashlib
+import json
 import hmac
 import os
 import re
@@ -149,6 +150,21 @@ class Database:
         with self.con(write=True) as c:
             for sql in schema:
                 self.q(c, sql)
+            # Migração incremental V1 -> V2: apenas colunas novas, sem apagar
+            # registros, usuários, pagamentos ou alterar contratos antigos.
+            migrations={
+                'clientes': {'rg':"TEXT NOT NULL DEFAULT ''",'nacionalidade':"TEXT NOT NULL DEFAULT ''",'estado_civil':"TEXT NOT NULL DEFAULT ''",'profissao':"TEXT NOT NULL DEFAULT ''"},
+                'locacoes': {'tipo_contrato':"TEXT NOT NULL DEFAULT 'LEGADO'",'prazo_minimo_fim':"TEXT NOT NULL DEFAULT ''",'valor_residual':'INTEGER NOT NULL DEFAULT 0','contrato_json':"TEXT NOT NULL DEFAULT ''"},
+            }
+            for tabela, colunas in migrations.items():
+                if self.pg:
+                    for col, definicao in colunas.items():
+                        self.q(c,f'ALTER TABLE {tabela} ADD COLUMN IF NOT EXISTS {col} {definicao}')
+                else:
+                    existentes={r['name'] for r in self.rows(c,f'PRAGMA table_info({tabela})')}
+                    for col, definicao in colunas.items():
+                        if col not in existentes:
+                            self.q(c,f'ALTER TABLE {tabela} ADD COLUMN {col} {definicao}')
 
     def possui_usuarios(self):
         return bool(self.first('SELECT id FROM usuarios LIMIT 1'))
@@ -209,7 +225,7 @@ class Database:
             return id_
 
     def salvar_cliente(self, autor, dados, id_=None):
-        d = {k:caixa(dados.get(k)) for k in ('nome','telefone','email','endereco','cnh','observacoes')}
+        d = {k:caixa(dados.get(k)) for k in ('nome','telefone','email','endereco','cnh','observacoes','rg','nacionalidade','estado_civil','profissao')}
         d['cpf'] = digitos(dados.get('cpf'))
         d['validade_cnh'] = str(dados.get('validade_cnh') or '')
         d['ativo'] = int(dados.get('ativo',1))
@@ -251,8 +267,8 @@ class Database:
     def frota(self):
         return self.read("""SELECT m.*, CASE WHEN m.ativo=0 THEN 'INATIVA' WHEN EXISTS(SELECT 1 FROM locacoes l WHERE l.moto_id=m.id AND l.status='ATIVA') THEN 'ALUGADA' WHEN EXISTS(SELECT 1 FROM manutencoes t WHERE t.moto_id=m.id AND t.status='ABERTA' AND t.bloqueia=1) THEN 'EM MANUTENÇÃO' ELSE 'DISPONÍVEL' END AS situacao FROM motos m ORDER BY m.placa""")
 
-    def criar_locacao(self, autor, cliente_id, moto_id, inicio, previsao_fim, modalidade, valor, caucao, vencimento, qtd, km, observacoes):
-        if modalidade not in ('DIÁRIA','SEMANAL','MENSAL') or valor<=0 or caucao<0 or not 1<=qtd<=400:
+    def criar_locacao(self, autor, cliente_id, moto_id, inicio, previsao_fim, modalidade, valor, caucao, vencimento, qtd, km, observacoes, contrato=None):
+        if modalidade not in ('DIÁRIA','SEMANAL','MENSAL') or valor<=0 or caucao<0 or (contrato is None and not 1<=qtd<=400):
             raise ErroValidacao('VERIFIQUE MODALIDADE, VALOR, CAUÇÃO E QUANTIDADE DE PARCELAS.')
         if inicio>hoje(): raise ErroValidacao('REGISTRE A LOCAÇÃO NA DATA DA RETIRADA OU EM DATA ANTERIOR.')
         if vencimento<inicio or (previsao_fim and previsao_fim<inicio):
@@ -265,11 +281,25 @@ class Database:
             if self.one(c,"SELECT id FROM locacoes WHERE moto_id=? AND status='ATIVA'",(moto_id,)) or self.one(c,"SELECT id FROM manutencoes WHERE moto_id=? AND status='ABERTA' AND bloqueia=1",(moto_id,)):
                 raise ErroValidacao('MOTO INDISPONÍVEL PARA LOCAÇÃO.')
             if km<moto['km']: raise ErroValidacao('KM DE SAÍDA INFERIOR AO CADASTRO DA MOTO.')
-            if previsao_fim and data_periodo(vencimento,modalidade,qtd-1)>previsao_fim:
-                raise ErroValidacao('HÁ VENCIMENTOS APÓS A PREVISÃO DE DEVOLUÇÃO. AJUSTE A QUANTIDADE OU A DATA.')
-            id_=self.insert(c,'locacoes',dict(cliente_id=cliente_id,moto_id=moto_id,inicio=str(inicio),previsao_fim=str(previsao_fim or ''),modalidade=modalidade,valor=valor,caucao=caucao,vencimento_inicial=str(vencimento),km_saida=km,observacoes=caixa(observacoes),status='ATIVA'))
-            for n in range(qtd):
-                self.insert(c,'parcelas',dict(locacao_id=id_,numero=n+1,vencimento=str(data_periodo(vencimento,modalidade,n)),valor=valor))
+            extras={}
+            if contrato is not None:
+                if modalidade!='SEMANAL': raise ErroValidacao('OS NOVOS CONTRATOS DEVEM SER SEMANAIS.')
+                from contratos import preparar_snapshot, PROMESSA
+                try:
+                    snapshot,vencimentos=preparar_snapshot(contrato,cliente,moto,inicio,vencimento,valor,caucao,km)
+                    if dt.date.fromisoformat(snapshot['data_contrato'])>hoje(): raise ValueError('A DATA DO CONTRATO NÃO PODE SER FUTURA.')
+                    # Preserva o texto resolvido, dados, valores e prazos do momento da contratação.
+                    extras=dict(tipo_contrato=snapshot['tipo'],prazo_minimo_fim=snapshot['fim_minimo'],valor_residual=snapshot['valor_residual'],contrato_json=json.dumps(snapshot,ensure_ascii=False))
+                    previsao_fim=dt.date.fromisoformat(snapshot['fim_minimo']) if snapshot['tipo']==PROMESSA else None
+                except (ValueError, TypeError) as e:
+                    raise ErroValidacao(str(e)) from e
+            else:
+                if previsao_fim and data_periodo(vencimento,modalidade,qtd-1)>previsao_fim:
+                    raise ErroValidacao('HÁ VENCIMENTOS APÓS A PREVISÃO DE DEVOLUÇÃO. AJUSTE A QUANTIDADE OU A DATA.')
+                vencimentos=[data_periodo(vencimento,modalidade,n) for n in range(qtd)]
+            id_=self.insert(c,'locacoes',dict(cliente_id=cliente_id,moto_id=moto_id,inicio=str(inicio),previsao_fim=str(previsao_fim or ''),modalidade=modalidade,valor=valor,caucao=caucao,vencimento_inicial=str(vencimento),km_saida=km,observacoes=caixa(observacoes),status='ATIVA',**extras))
+            for n,data_parcela in enumerate(vencimentos):
+                self.insert(c,'parcelas',dict(locacao_id=id_,numero=n+1,vencimento=str(data_parcela),valor=valor))
             self.update(c,'motos',moto_id,dict(km=km))
             self.audit(c,autor,'NOVA LOCAÇÃO',f'LOCAÇÃO Nº {id_} - {moto["placa"]}')
             return id_
@@ -291,11 +321,13 @@ class Database:
                 self.update(c,'locacoes',id_,dict(previsao_fim=final))
             self.audit(c,autor,'PRORROGAR LOCAÇÃO',f'LOCAÇÃO Nº {id_}: +{quantidade} PARCELAS')
 
-    def encerrar(self,autor,id_,fim,km,cancelar_futuras):
+    def encerrar(self,autor,id_,fim,km,cancelar_futuras,confirmar_antecipada=False):
         with self.con(write=True) as c:
             l=self.lock(c,'locacoes',id_)
             if not l or l['status']!='ATIVA': raise ErroValidacao('LOCAÇÃO NÃO ESTÁ ATIVA.')
             if str(fim)<l['inicio'] or fim>hoje(): raise ErroValidacao('DATA DE DEVOLUÇÃO INVÁLIDA.')
+            if l.get('prazo_minimo_fim') and str(fim)<l['prazo_minimo_fim'] and not confirmar_antecipada:
+                raise ErroValidacao('DEVOLUÇÃO ANTES DO PRAZO MÍNIMO. CONFIRME A DEVOLUÇÃO ANTECIPADA PARA PROSSEGUIR.')
             m=self.lock(c,'motos',l['moto_id'])
             if km<max(m['km'],l['km_saida']): raise ErroValidacao('KM DE DEVOLUÇÃO NÃO PODE SER MENOR QUE O KM ATUAL.')
             if cancelar_futuras:

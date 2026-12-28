@@ -1,5 +1,6 @@
 """LOCADORA SUPERA — Controle de locações, frota e financeiro."""
 import datetime as dt
+import json
 import os
 import time
 import traceback
@@ -7,6 +8,7 @@ import pandas as pd
 import streamlit as st
 from db import Database, ErroValidacao, caixa, digitos, placa_normalizada, centavos, moeda, br, hoje, data_periodo
 from relatorios import pdf_tabela
+from contratos import (TIPOS, CONVENCIONAL, PROMESSA, RAZAO_SOCIAL, CNPJ, ENDERECO_PADRAO, CIDADE_PADRAO, ENCARGOS, prazo_final, vencimentos_periodo, gerar_contrato_pdf)
 
 st.set_page_config(page_title='Locadora Supera | Gestão', page_icon='🏍️', layout='wide', initial_sidebar_state='expanded')
 
@@ -40,13 +42,13 @@ st.markdown('''<style>
 </style>''', unsafe_allow_html=True)
 
 @st.cache_resource(show_spinner=False)
-def conectar(url):
+def conectar(url, versao):
     obj=Database(url)
     obj.iniciar()
     return obj
 
 try:
-    db=conectar(URL)
+    db=conectar(URL, "2.0")
     if not db.possui_usuarios():
         u,p=config('ADMIN_USER'),config('ADMIN_PASSWORD')
         if not u or not p:
@@ -138,7 +140,7 @@ def clientes_tab(rows):
 
 
 def locacoes_tab(rows):
-    return [{'CONTRATO':f"#{r['id']:06d}",'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'INÍCIO':br(r['inicio']),'PREV. DEVOLUÇÃO':br(r['previsao_fim']),'DEVOLUÇÃO':br(r['fim']),'VALOR / SEMANA':moeda(r['valor']),'SITUAÇÃO':r['status']} for r in rows]
+    return [{'CONTRATO':f"#{r['id']:06d}",'TIPO':r.get('tipo_contrato','LEGADO'),'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'INÍCIO':br(r['inicio']),'PRAZO MÍNIMO ATÉ':br(r.get('prazo_minimo_fim')),'PREV. DEVOLUÇÃO':br(r['previsao_fim']),'DEVOLUÇÃO':br(r['fim']),'VALOR / SEMANA':moeda(r['valor']),'SITUAÇÃO':r['status']} for r in rows]
 
 
 def parcelas_tab(rows):
@@ -242,12 +244,13 @@ def form_cliente(r=None):
     with st.form('cliente_'+str(r.get('id','novo')),clear_on_submit=not r):
         a,b=st.columns([2,1]); nome=a.text_input('NOME COMPLETO / RAZÃO SOCIAL *',r.get('nome','')); cpf=b.text_input('CPF/CNPJ *',r.get('cpf',''))
         a,b=st.columns(2); tel=a.text_input('TELEFONE *',r.get('telefone','')); email=b.text_input('E-MAIL',r.get('email',''))
-        end=st.text_input('ENDEREÇO COMPLETO',r.get('endereco',''))
+        end=st.text_input('ENDEREÇO COMPLETO',r.get('endereco',''),placeholder='RUA, NÚMERO, BAIRRO, CIDADE/UF E CEP')
+        a,b,c,d=st.columns(4); rg=a.text_input('RG',r.get('rg','')); nacionalidade=b.text_input('NACIONALIDADE',r.get('nacionalidade','')); estado_civil=c.text_input('ESTADO CIVIL',r.get('estado_civil','')); profissao=d.text_input('PROFISSÃO',r.get('profissao',''))
         a,b=st.columns(2); cnh=a.text_input('NÚMERO DA CNH',r.get('cnh','')); validade=b.date_input('VALIDADE DA CNH',value=datas(r.get('validade_cnh')),min_value=dt.date(1900,1,1),max_value=dt.date(2100,12,31),format='DD/MM/YYYY')
         obs=st.text_area('OBSERVAÇÕES',r.get('observacoes',''))
         ativo=st.checkbox('LOCATÁRIO ATIVO',value=bool(r.get('ativo',1)))
         salvar=st.form_submit_button('SALVAR LOCATÁRIO',type='primary',width='stretch')
-    if salvar: op(lambda:db.salvar_cliente(AUTOR,dict(nome=nome,cpf=cpf,telefone=tel,email=email,endereco=end,cnh=cnh,validade_cnh=validade,observacoes=obs,ativo=ativo),r.get('id')))
+    if salvar: op(lambda:db.salvar_cliente(AUTOR,dict(nome=nome,cpf=cpf,telefone=tel,email=email,endereco=end,cnh=cnh,validade_cnh=validade,observacoes=obs,ativo=ativo,rg=rg,nacionalidade=nacionalidade,estado_civil=estado_civil,profissao=profissao),r.get('id')))
 
 
 def clientes_page():
@@ -282,21 +285,72 @@ def locacoes_page():
             with a: cli=select_reg('LOCATÁRIO *',clientes,lambda r:f"{r['nome']} — {r['cpf']}",'loc_cliente')
             with b: moto=select_reg('MOTO DISPONÍVEL *',motos,lambda r:f"{r['placa']} — {r['marca']} {r['modelo']}",'loc_moto')
             if cli['validade_cnh'] and cli['validade_cnh']<str(hoje()): st.warning('ATENÇÃO: A VALIDADE DA CNH INFORMADA ESTÁ VENCIDA.')
-            with st.form('nova_loc_'+str(moto['id']),clear_on_submit=True):
+            tipo=st.radio('TIPO DE CONTRATO *',TIPOS,horizontal=True,key='loc_tipo_v2')
+            promessa=tipo==PROMESSA
+            a,b,c=st.columns(3)
+            inicio=a.date_input('DATA DE RETIRADA *',value=hoje(),max_value=hoje(),format='DD/MM/YYYY',key='inicio_v2')
+            prazo=b.number_input('PRAZO MÍNIMO (MESES)' if promessa else 'PRAZO MÍNIMO (SEMANAS)',min_value=36 if promessa else 12,max_value=84 if promessa else 400,value=36 if promessa else 12,step=1,key='prazo_'+('meses' if promessa else 'semanas'))
+            venc=c.date_input('1º VENCIMENTO *',value=inicio+dt.timedelta(days=7),min_value=inicio,max_value=inicio+dt.timedelta(days=7),format='DD/MM/YYYY',key='venc_'+str(inicio))
+            fim_minimo=prazo_final(inicio,tipo,prazo)
+            vencs=vencimentos_periodo(inicio,venc,fim_minimo)
+            a,b,c=st.columns(3)
+            a.metric('FIM DO PRAZO MÍNIMO',br(fim_minimo)); b.metric('PARCELAS SEMANAIS A GERAR',len(vencs)); c.metric('ÚLTIMO VENCIMENTO',br(vencs[-1]))
+            if promessa and vencs[-1]<fim_minimo:
+                st.caption('PRAZO EM MESES CALENDÁRIO; GERAMOS OS VENCIMENTOS SEMANAIS DENTRO DO PERÍODO. EVENTUAL FRAÇÃO FINAL NÃO É COBRADA AUTOMATICAMENTE.')
+            if not cli.get('endereco'):
+                st.warning('PREENCHA O ENDEREÇO COMPLETO DESTE LOCATÁRIO EM LOCATÁRIOS → EDITAR LOCATÁRIO ANTES DE EMITIR.')
+            if not moto.get('chassi') or not moto.get('cor'):
+                st.warning('PREENCHA CHASSI E COR DESTA MOTO EM FROTA → EDITAR MOTO ANTES DE EMITIR.')
+            tem_fiador=st.checkbox('INCLUIR FIADOR (OPCIONAL)',value=False,key='tem_fiador_v2')
+            with st.form('nova_loc_v2_'+str(moto['id'])+('_promessa' if promessa else '_convencional'),clear_on_submit=False):
+                st.subheader('VALORES DA LOCAÇÃO')
                 a,b,c=st.columns(3)
-                inicio=a.date_input('DATA DE RETIRADA *',value=hoje(),max_value=hoje(),format='DD/MM/YYYY'); venc=b.date_input('1º VENCIMENTO *',value=hoje()+dt.timedelta(days=7),format='DD/MM/YYYY'); fim=c.date_input('PREVISÃO DE DEVOLUÇÃO (OPCIONAL)',value=None,format='DD/MM/YYYY')
-                a,b,c,d=st.columns(4)
-                valor=a.number_input('VALOR SEMANAL (R$) *',min_value=0.0,value=0.0,step=10.0,format='%.2f'); qtd=b.number_input('SEMANAS A GERAR *',min_value=1,max_value=400,value=4,step=1); caucao=c.number_input('CAUÇÃO PREVISTA (R$)',min_value=0.0,value=0.0,step=10.0,format='%.2f'); km=d.number_input('KM NA RETIRADA *',min_value=moto['km'],value=moto['km'],step=1)
-                obs=st.text_area('OBSERVAÇÕES')
-                st.caption('MODALIDADE: SEMANAL • PODERÁ PRORROGAR E GERAR NOVAS PARCELAS POSTERIORMENTE.')
-                salvar=st.form_submit_button('REGISTRAR LOCAÇÃO',type='primary',width='stretch')
-            if salvar: op(lambda:db.criar_locacao(AUTOR,cli['id'],moto['id'],inicio,fim,'SEMANAL',centavos(valor),centavos(caucao),venc,qtd,km,obs),'LOCAÇÃO REGISTRADA E PARCELAS GERADAS COM SUCESSO.')
+                valor=a.number_input('VALOR SEMANAL (R$) *',min_value=0.0,value=0.0,step=10.0,format='%.2f')
+                caucao=b.number_input('CAUÇÃO (R$)',min_value=0.0,value=0.0,step=10.0,format='%.2f')
+                km=c.number_input('KM NA RETIRADA *',min_value=moto['km'],value=moto['km'],step=1)
+                residual=st.number_input('VALOR RESIDUAL PARA COMPRA DA MOTO (R$)',min_value=0.0,value=0.0,step=10.0,format='%.2f') if promessa else 0.0
+                st.subheader('DADOS DO CONTRATO')
+                st.write('**LOCADOR:** '+RAZAO_SOCIAL+' | CNPJ '+CNPJ)
+                st.caption(ENDERECO_PADRAO+' • CIDADE E FORO: '+CIDADE_PADRAO)
+                a,b=st.columns(2)
+                representante=a.text_input('REPRESENTANTE DA LOCADORA (OPCIONAL)'); pix=b.text_input('CHAVE PIX PARA PAGAMENTO (OPCIONAL)')
+                a,b=st.columns(2); area=a.text_input('ÁREA AUTORIZADA PARA CIRCULAÇÃO',value=CIDADE_PADRAO); data_contrato=b.date_input('DATA DO CONTRATO',value=hoje(),max_value=hoje(),format='DD/MM/YYYY')
+                fiador=None
+                if tem_fiador:
+                    st.subheader('DADOS DO FIADOR')
+                    a,b=st.columns([2,1]); f_nome=a.text_input('NOME COMPLETO DO FIADOR *'); f_cpf=b.text_input('CPF DO FIADOR *')
+                    a,b,c,d=st.columns(4); f_rg=a.text_input('RG DO FIADOR'); f_nac=b.text_input('NACIONALIDADE DO FIADOR'); f_civil=c.text_input('ESTADO CIVIL DO FIADOR'); f_prof=d.text_input('PROFISSÃO DO FIADOR')
+                    f_end=st.text_input('ENDEREÇO COMPLETO DO FIADOR *'); a,b=st.columns(2); f_tel=a.text_input('TELEFONE DO FIADOR'); f_email=b.text_input('E-MAIL DO FIADOR')
+                    fiador=dict(nome=f_nome,cpf=f_cpf,rg=f_rg,nacionalidade=f_nac,estado_civil=f_civil,profissao=f_prof,endereco=f_end,telefone=f_tel,email=f_email)
+                encargos={}
+                with st.expander('MULTAS, JUROS E DEMAIS VALORES DO CONTRATO — EDITÁVEIS',expanded=False):
+                    st.caption('OS VALORES ABAIXO SÃO SUGESTÕES DO MODELO ENVIADO; PODEM SER ALTERADOS A CADA CONTRATAÇÃO. NÃO SÃO LANÇADOS AUTOMATICAMENTE NO FINANCEIRO.')
+                    cols=st.columns(2)
+                    for i,(k,(label,default)) in enumerate(ENCARGOS.items()):
+                        if k=='rescisao_pct':
+                            encargos[k]=cols[i%2].number_input(label,min_value=0,max_value=100,value=int(default),step=1,key='enc_'+k)
+                        else:
+                            encargos[k]=centavos(cols[i%2].number_input(label,min_value=0.0,value=default/100,step=1.0,format='%.2f',key='enc_'+k))
+                obs=st.text_area('OBSERVAÇÕES INTERNAS')
+                st.caption('O PDF SERÁ GERADO COM OS DADOS DESTA CONTRATAÇÃO. A ASSINATURA DIGITAL VIA AUTENTIQUE SERÁ INTEGRADA POSTERIORMENTE.')
+                salvar=st.form_submit_button('REGISTRAR LOCAÇÃO E GERAR CONTRATO',type='primary',width='stretch')
+            if salvar:
+                dados_contrato=dict(tipo=tipo,prazo=prazo,valor_residual=centavos(residual),endereco_locador=ENDERECO_PADRAO,cidade=CIDADE_PADRAO,area_autorizada=area,representante=representante,pix=pix,data_contrato=str(data_contrato),fiador=fiador,encargos=encargos)
+                op(lambda:db.criar_locacao(AUTOR,cli['id'],moto['id'],inicio,None,'SEMANAL',centavos(valor),centavos(caucao),venc,len(vencs),km,obs,contrato=dados_contrato),'LOCAÇÃO REGISTRADA, PARCELAS GERADAS E CONTRATO DISPONÍVEL EM GERENCIAR CONTRATO.')
     with t3:
         r=select_reg('SELECIONE O CONTRATO',rows,locacao_desc,'gerenciar_loc')
         if not r: st.info('NENHUM CONTRATO CADASTRADO.')
         else:
             ps=[p for p in db.parcelas() if p['locacao_id']==r['id']]
             st.subheader(locacao_desc(r)); a,b,c=st.columns(3); a.metric('VALOR SEMANAL',moeda(r['valor'])); b.metric('CAUÇÃO PREVISTA',moeda(r['caucao'])); c.metric('RETIRADA',br(r['inicio']))
+            if r.get('contrato_json'):
+                snap=json.loads(r['contrato_json'])
+                st.write('**TIPO DE CONTRATO:** '+snap['tipo']+'  |  **PRAZO MÍNIMO ATÉ:** '+br(snap['fim_minimo']))
+                if snap['tipo']==PROMESSA: st.write('**VALOR RESIDUAL:** '+moeda(snap['valor_residual']))
+                st.download_button('GERAR CONTRATO COMPLETO (PDF)',gerar_contrato_pdf(snap,r['id']),file_name=f'contrato_supera_{r["id"]:06d}.pdf',mime='application/pdf',key='contrato_v2_pdf',type='primary',width='stretch')
+                st.caption('DOCUMENTO PRESERVADO CONFORME OS DADOS DA EMISSÃO. PENDENTE DE ASSINATURA DIGITAL.')
+            else:
+                st.info('LOCAÇÃO REGISTRADA NA VERSÃO ANTERIOR. A FICHA OPERACIONAL CONTINUA DISPONÍVEL; NÃO FOI GERADO UM CONTRATO RETROATIVO.')
             st.write(f"MOTO: **{r['marca']} {r['modelo']}**  |  KM DE SAÍDA: **{r['km_saida']:,}**".replace(',','.'))
             if r['observacoes']: st.write('OBSERVAÇÕES: '+r['observacoes'])
             if ADMIN:
@@ -316,8 +370,10 @@ def locacoes_page():
                     m=next(m for m in db.frota() if m['id']==r['moto_id'])
                     with st.form('encerra_'+str(r['id'])):
                         st.subheader('REGISTRAR DEVOLUÇÃO')
-                        fim=st.date_input('DATA DA DEVOLUÇÃO',value=hoje(),format='DD/MM/YYYY'); km=st.number_input('KM DE DEVOLUÇÃO',min_value=m['km'],value=m['km'],step=1); cancel=st.checkbox('CANCELAR PARCELAS FUTURAS SEM PAGAMENTO',value=True); enc=st.form_submit_button('ENCERRAR LOCAÇÃO',type='primary',width='stretch')
-                    if enc: op(lambda:db.encerrar(AUTOR,r['id'],fim,km,cancel),'LOCAÇÃO ENCERRADA. FROTA ATUALIZADA.')
+                        fim=st.date_input('DATA DA DEVOLUÇÃO',value=hoje(),format='DD/MM/YYYY'); km=st.number_input('KM DE DEVOLUÇÃO',min_value=m['km'],value=m['km'],step=1); cancel=st.checkbox('CANCELAR PARCELAS FUTURAS SEM PAGAMENTO',value=True)
+                        confirmar=st.checkbox('CONFIRMO A DEVOLUÇÃO ANTECIPADA, CASO OCORRA ANTES DO PRAZO MÍNIMO',value=False) if r.get('prazo_minimo_fim') else False
+                        enc=st.form_submit_button('ENCERRAR LOCAÇÃO',type='primary',width='stretch')
+                    if enc: op(lambda:db.encerrar(AUTOR,r['id'],fim,km,cancel,confirmar),'LOCAÇÃO ENCERRADA. FROTA ATUALIZADA.')
                 if ADMIN:
                     with st.expander('CANCELAR LOCAÇÃO'):
                         confirma=st.checkbox('CONFIRMO O CANCELAMENTO DESTE CONTRATO.',key='cancel_conf_'+str(r['id']))
@@ -414,7 +470,7 @@ def relatorios_page():
         dentro=lambda v:bool(v) and str(ini)<=v<=str(fim)
         resumo.append(f'PERÍODO: {br(ini)} A {br(fim)}')
         if tipo=='CONTRATOS':
-            s=st.selectbox('SITUAÇÃO',['TODAS','ATIVA','ENCERRADA','CANCELADA']); arr=[r for r in db.locacoes() if dentro(r['inicio']) and (s=='TODAS' or r['status']==s)]; res=locacoes_tab(arr); cols=['CONTRATO','LOCATÁRIO','PLACA','INÍCIO','PREV. DEVOLUÇÃO','DEVOLUÇÃO','VALOR / SEMANA','SITUAÇÃO']
+            s=st.selectbox('SITUAÇÃO',['TODAS','ATIVA','ENCERRADA','CANCELADA']); arr=[r for r in db.locacoes() if dentro(r['inicio']) and (s=='TODAS' or r['status']==s)]; res=locacoes_tab(arr); cols=['CONTRATO','TIPO','LOCATÁRIO','PLACA','INÍCIO','PRAZO MÍNIMO ATÉ','PREV. DEVOLUÇÃO','DEVOLUÇÃO','VALOR / SEMANA','SITUAÇÃO']
         elif tipo=='PARCELAS E INADIMPLÊNCIA':
             s=st.selectbox('SITUAÇÃO',['TODAS','VENCIDA','A VENCER','PARCIAL','PAGA','CANCELADA']); arr=[r for r in db.parcelas() if dentro(r['vencimento']) and (s=='TODAS' or r['situacao']==s)]; res=parcelas_tab(arr); cols=['CONTRATO','PARCELA','LOCATÁRIO','PLACA','VENCIMENTO','VALOR','RECEBIDO','SALDO','SITUAÇÃO']; resumo.append('SALDO A RECEBER: '+moeda(sum(r['saldo'] for r in arr)))
         elif tipo=='RECEBIMENTOS':
@@ -466,7 +522,7 @@ with st.sidebar:
     st.markdown(f'**{usuario["nome"]}**')
     st.caption(usuario['perfil'])
     if st.button('SAIR',width='stretch'): st.session_state.clear(); st.rerun()
-    st.caption('LOCADORA SUPERA • V1.0')
+    st.caption('LOCADORA SUPERA • V2.0')
 
 if msg:=st.session_state.pop('flash',None): st.success(msg)
 paginas[st.session_state.pagina]()
