@@ -1,4 +1,4 @@
-"""Persistência e regras de negócio do Sistema de Locação de Motos V1."""
+"""Persistência e regras de negócio do Sistema de Locação de Motos V3."""
 from __future__ import annotations
 import contextlib
 import datetime as dt
@@ -12,6 +12,8 @@ import sqlite3
 import time
 from decimal import Decimal, ROUND_HALF_UP
 from calendar import monthrange
+
+VERSAO_MODULO = "3.0"
 
 class ErroValidacao(Exception):
     pass
@@ -132,6 +134,7 @@ class Database:
     def iniciar(self):
         pk = 'BIGSERIAL PRIMARY KEY' if self.pg else 'INTEGER PRIMARY KEY AUTOINCREMENT'
         fk = 'BIGINT' if self.pg else 'INTEGER'
+        binario = 'BYTEA' if self.pg else 'BLOB'
         schema = [
           f'''CREATE TABLE IF NOT EXISTS usuarios (id {pk}, usuario TEXT NOT NULL UNIQUE, nome TEXT NOT NULL, senha TEXT NOT NULL, perfil TEXT NOT NULL CHECK(perfil IN ('ADMINISTRADOR','OPERADOR')), ativo INTEGER NOT NULL DEFAULT 1, falhas_login INTEGER NOT NULL DEFAULT 0, bloqueado_ate BIGINT NOT NULL DEFAULT 0)''',
           f'''CREATE TABLE IF NOT EXISTS clientes (id {pk}, nome TEXT NOT NULL, cpf TEXT NOT NULL UNIQUE, telefone TEXT NOT NULL, email TEXT, endereco TEXT, cnh TEXT, validade_cnh TEXT, observacoes TEXT, ativo INTEGER NOT NULL DEFAULT 1)''',
@@ -146,6 +149,11 @@ class Database:
           'CREATE INDEX IF NOT EXISTS ix_parcelas_vencimento ON parcelas(vencimento)',
           'CREATE INDEX IF NOT EXISTS ix_pagamentos_parcela ON pagamentos(parcela_id)',
           'CREATE INDEX IF NOT EXISTS ix_manutencoes_moto ON manutencoes(moto_id)',
+          f'''CREATE TABLE IF NOT EXISTS vistorias (id {pk}, moto_id {fk} NOT NULL REFERENCES motos(id), locacao_id {fk} REFERENCES locacoes(id), placa_registro TEXT NOT NULL, moto_registro TEXT NOT NULL, locatario_registro TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, hora TEXT NOT NULL, tipo TEXT NOT NULL CHECK(tipo IN ('RETIRADA','SEMANAL','MENSAL','DEVOLUÇÃO')), km INTEGER NOT NULL CHECK(km>=0), combustivel TEXT NOT NULL, checklist TEXT NOT NULL, avarias TEXT NOT NULL DEFAULT '', observacoes TEXT NOT NULL DEFAULT '', resultado TEXT NOT NULL, responsavel TEXT NOT NULL, criado_em TEXT NOT NULL)''',
+          f'''CREATE TABLE IF NOT EXISTS vistoria_anexos (id {pk}, vistoria_id {fk} NOT NULL REFERENCES vistorias(id), nome TEXT NOT NULL, tipo TEXT NOT NULL CHECK(tipo IN ('FOTO','VÍDEO')), mime TEXT NOT NULL, tamanho BIGINT NOT NULL CHECK(tamanho>0), sha256 TEXT NOT NULL, conteudo {binario} NOT NULL, responsavel TEXT NOT NULL, criado_em TEXT NOT NULL, UNIQUE(vistoria_id,sha256))''',
+          'CREATE INDEX IF NOT EXISTS ix_vistorias_moto_data ON vistorias(moto_id,data)',
+          'CREATE INDEX IF NOT EXISTS ix_vistorias_placa ON vistorias(placa_registro)',
+          'CREATE INDEX IF NOT EXISTS ix_vistoria_anexos ON vistoria_anexos(vistoria_id)',
         ]
         with self.con(write=True) as c:
             for sql in schema:
@@ -428,3 +436,76 @@ class Database:
 
     def multas(self):
         return self.read('''SELECT x.*,m.placa,c.nome AS cliente FROM multas x JOIN motos m ON m.id=x.moto_id LEFT JOIN locacoes l ON l.id=x.locacao_id LEFT JOIN clientes c ON c.id=l.cliente_id ORDER BY x.id DESC''')
+
+    # V3: vistorias e anexos. As mídias são gravadas na mesma transação, em
+    # BYTEA (PostgreSQL) / BLOB (SQLite). Nenhuma pasta local é usada no deploy.
+    def contratos_para_vistoria(self, moto_id):
+        return self.read('''SELECT l.id,l.status,l.inicio,l.fim,c.nome AS cliente FROM locacoes l JOIN clientes c ON c.id=l.cliente_id WHERE l.moto_id=? AND l.status<>'CANCELADA' ORDER BY CASE WHEN l.status='ATIVA' THEN 0 ELSE 1 END,l.id DESC''',(moto_id,))
+
+    def _gravar_anexos_vistoria(self,c,autor,vistoria_id,anexos):
+        criado_em=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
+        for item in anexos:
+            self.insert(c,'vistoria_anexos',dict(vistoria_id=vistoria_id,responsavel=autor,criado_em=criado_em,**item))
+
+    def criar_vistoria(self,autor,placa,locacao_id,tipo,data,hora,km,combustivel,checklist,avarias,observacoes,anexos=None):
+        from vistorias import validar_inspecao,validar_anexos
+        try:
+            dados=validar_inspecao(tipo,data,hora,km,combustivel,checklist,avarias,observacoes)
+            arquivos=validar_anexos(anexos)
+        except (ValueError,TypeError) as e: raise ErroValidacao(str(e)) from e
+        dados['checklist']=json.dumps(dados['checklist'],ensure_ascii=False)
+        placa=placa_normalizada(placa)
+        with self.con(write=True) as c:
+            ref=self.one(c,'SELECT id FROM motos WHERE placa=?',(placa,))
+            if not ref: raise ErroValidacao('PLACA NÃO ENCONTRADA. CADASTRE A MOTO PRIMEIRO.')
+            m=self.lock(c,'motos',ref['id'])
+            if not m or m['placa']!=placa: raise ErroValidacao('A PLACA FOI ATUALIZADA. PESQUISE NOVAMENTE.')
+            locatario=''
+            if locacao_id is not None:
+                l=self.one(c,'''SELECT l.moto_id,l.status,l.inicio,l.fim,c.nome AS cliente FROM locacoes l JOIN clientes c ON c.id=l.cliente_id WHERE l.id=?''',(locacao_id,))
+                if not l or l['moto_id']!=m['id'] or l['status']=='CANCELADA': raise ErroValidacao('CONTRATO NÃO CORRESPONDE À MOTO.')
+                if str(data)<l['inicio'] or (l['status']=='ENCERRADA' and l['fim'] and str(data)>l['fim']):
+                    raise ErroValidacao('DATA DA VISTORIA FORA DO PERÍODO DO CONTRATO. SELECIONE O CONTRATO CORRETO OU NÃO VINCULE.')
+                locatario=l['cliente']
+            id_=self.insert(c,'vistorias',dict(moto_id=m['id'],locacao_id=locacao_id,placa_registro=m['placa'],moto_registro=f"{m['marca']} {m['modelo']}",locatario_registro=locatario,responsavel=autor,criado_em=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),**dados))
+            self._gravar_anexos_vistoria(c,autor,id_,arquivos)
+            self.audit(c,autor,'REGISTRAR VISTORIA',f'VISTORIA Nº {id_} - {placa} - {tipo} - {len(arquivos)} ANEXO(S)')
+            return id_
+
+    def vistorias(self,placa=None,tipo=None,inicio=None,fim=None):
+        filtros=[]; args=[]
+        if placa:
+            p=placa_normalizada(placa); filtros.append('(m.placa=? OR v.placa_registro=?)'); args.extend((p,p))
+        if tipo: filtros.append('v.tipo=?'); args.append(tipo)
+        if inicio: filtros.append('v.data>=?'); args.append(str(inicio))
+        if fim: filtros.append('v.data<=?'); args.append(str(fim))
+        cond=' WHERE '+' AND '.join(filtros) if filtros else ''
+        return self.read('''SELECT v.*,m.placa AS placa_atual,COALESCE((SELECT COUNT(*) FROM vistoria_anexos a WHERE a.vistoria_id=v.id),0) AS quantidade_anexos,COALESCE((SELECT SUM(a.tamanho) FROM vistoria_anexos a WHERE a.vistoria_id=v.id),0) AS tamanho_anexos FROM vistorias v JOIN motos m ON m.id=v.moto_id'''+cond+' ORDER BY v.data DESC,v.hora DESC,v.id DESC',tuple(args))
+
+    def anexos_vistoria(self,vistoria_id):
+        # Nunca inclui os binários na consulta da listagem.
+        return self.read('''SELECT id,vistoria_id,nome,tipo,mime,tamanho,sha256,responsavel,criado_em FROM vistoria_anexos WHERE vistoria_id=? ORDER BY id''',(vistoria_id,))
+
+    def obter_anexo_vistoria(self,vistoria_id,anexo_id):
+        r=self.first('SELECT * FROM vistoria_anexos WHERE id=? AND vistoria_id=?',(anexo_id,vistoria_id))
+        if not r: raise ErroValidacao('ANEXO NÃO ENCONTRADO NESTA VISTORIA.')
+        b=bytes(r['conteudo'])
+        if len(b)!=r['tamanho'] or hashlib.sha256(b).hexdigest()!=r['sha256']: raise ErroValidacao('O ARQUIVO NÃO PASSOU NA VERIFICAÇÃO DE INTEGRIDADE.')
+        r['conteudo']=b
+        return r
+
+    def adicionar_anexos_vistoria(self,autor,vistoria_id,anexos):
+        from vistorias import validar_anexos
+        with self.con(write=True) as c:
+            v=self.lock(c,'vistorias',vistoria_id)
+            if not v: raise ErroValidacao('VISTORIA NÃO ENCONTRADA.')
+            existentes=self.rows(c,'SELECT sha256,tamanho FROM vistoria_anexos WHERE vistoria_id=?',(vistoria_id,))
+            try: arquivos=validar_anexos(anexos,existentes)
+            except (ValueError,TypeError) as e: raise ErroValidacao(str(e)) from e
+            if not arquivos: raise ErroValidacao('SELECIONE AO MENOS UM ARQUIVO PARA ANEXAR.')
+            self._gravar_anexos_vistoria(c,autor,vistoria_id,arquivos)
+            self.audit(c,autor,'ADICIONAR ANEXOS DE VISTORIA',f'VISTORIA Nº {vistoria_id}: +{len(arquivos)} ANEXO(S)')
+            return len(arquivos)
+
+    def armazenamento_vistorias(self):
+        return self.first('SELECT COUNT(*) AS quantidade,COALESCE(SUM(tamanho),0) AS tamanho FROM vistoria_anexos')

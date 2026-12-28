@@ -6,11 +6,21 @@ import time
 import traceback
 import pandas as pd
 import streamlit as st
+import db as banco_modulo
 from db import Database, ErroValidacao, caixa, digitos, placa_normalizada, centavos, moeda, br, hoje, data_periodo
 from relatorios import pdf_tabela
 from contratos import (TIPOS, CONVENCIONAL, PROMESSA, RAZAO_SOCIAL, CNPJ, ENDERECO_PADRAO, CIDADE_PADRAO, ENCARGOS, prazo_final, vencimentos_periodo, gerar_contrato_pdf)
 
 st.set_page_config(page_title='Locadora Supera | Gestão', page_icon='🏍️', layout='wide', initial_sidebar_state='expanded')
+
+if getattr(banco_modulo,'VERSAO_MODULO',None)!='3.0':
+    st.error('VERSÃO DO BANCO INCOMPATÍVEL. CONFIRA O db.py DA V3 NO GITHUB E USE MANAGE APP → REBOOT APP.')
+    st.stop()
+try:
+    from vistorias import TIPOS_VISTORIA, CHECKLIST, CONDICOES, COMBUSTIVEL, FOTO_EXT, VIDEO_EXT, MB, MAX_FOTO, MAX_VIDEO, MAX_TOTAL, MAX_ARQUIVOS, agora_local, tamanho_mb, uploads_para_anexos
+except ImportError:
+    st.error('ARQUIVO vistorias.py DA V3 NÃO ENCONTRADO OU DESATUALIZADO. CONFIRA O GITHUB E REINICIE O APP.')
+    st.stop()
 
 def config(k, default=''):
     value=os.getenv(k)
@@ -48,7 +58,7 @@ def conectar(url, versao):
     return obj
 
 try:
-    db=conectar(URL, "2.0")
+    db=conectar(URL, "3.0")
     if not db.possui_usuarios():
         u,p=config('ADMIN_USER'),config('ADMIN_PASSWORD')
         if not u or not p:
@@ -456,9 +466,135 @@ def multas_page():
         else: st.info('NENHUMA MULTA CADASTRADA.')
 
 
+def vistorias_tab(rows):
+    return [{'VISTORIA':f"#{r['id']:06d}",'PLACA':r['placa_registro'],'TIPO':r['tipo'],'DATA':br(r['data']),'HORA':r['hora'],'MOTO':r['moto_registro'],'KM':r['km'],'RESULTADO':r['resultado'],'ANEXOS':r['quantidade_anexos'],'RESPONSÁVEL':r['responsavel']} for r in rows]
+
+
+def _campos_anexos(prefixo):
+    st.caption(f'FOTOS: ATÉ {MAX_FOTO//MB} MB CADA. VÍDEOS: ATÉ {MAX_VIDEO//MB} MB CADA. LIMITE DE {MAX_ARQUIVOS} ARQUIVOS E {MAX_TOTAL//MB} MB POR VISTORIA, INCLUINDO ANEXOS ADICIONADOS DEPOIS.')
+    a,b=st.columns(2)
+    fotos=a.file_uploader('ANEXAR FOTOS',type=list(FOTO_EXT),accept_multiple_files=True,max_upload_size=MAX_FOTO//MB,key=prefixo+'_fotos')
+    videos=b.file_uploader('ANEXAR VÍDEOS',type=list(VIDEO_EXT),accept_multiple_files=True,max_upload_size=MAX_VIDEO//MB,key=prefixo+'_videos')
+    return fotos,videos
+
+
+def _uploads(fotos,videos):
+    try: return uploads_para_anexos(fotos,videos)
+    except (ValueError,TypeError) as e: raise ErroValidacao(str(e)) from e
+
+
+def _mostrar_vistoria(r):
+    st.subheader(f"VISTORIA Nº {r['id']:06d} — {r['placa_registro']}")
+    a,b,c,d=st.columns(4)
+    a.metric('TIPO',r['tipo']); b.metric('DATA',br(r['data'])); c.metric('KM',f"{r['km']:,}".replace(',','.')); d.metric('ANEXOS',r['quantidade_anexos'])
+    if r['resultado']=='COM AVARIAS': st.warning('RESULTADO: COM AVARIAS')
+    elif r['resultado']=='CONFORME': st.success('RESULTADO: CONFORME')
+    else: st.info('RESULTADO: PENDENTE DE VERIFICAÇÃO')
+    st.write('**MOTO:** '+r['moto_registro']+'  |  **HORÁRIO:** '+r['hora']+'  |  **COMBUSTÍVEL:** '+r['combustivel'])
+    st.write('**REGISTRADO POR:** '+r['responsavel']+'  |  **CONTRATO:** '+(f"#{r['locacao_id']:06d} - {r['locatario_registro']}" if r['locacao_id'] else 'SEM VÍNCULO'))
+    if r['placa_atual']!=r['placa_registro']: st.caption('PLACA ATUAL DA MOTO: '+r['placa_atual'])
+    check=json.loads(r['checklist']); tabela([{'ITEM':k,'CONDIÇÃO':v} for k,v in check.items()])
+    a,b=st.columns(2)
+    with a:
+        st.markdown('**AVARIAS IDENTIFICADAS**'); st.write(r['avarias'] or 'NENHUMA AVARIA DESCRITA.')
+    with b:
+        st.markdown('**OBSERVAÇÕES**'); st.write(r['observacoes'] or 'SEM OBSERVAÇÕES.')
+    anexos=db.anexos_vistoria(r['id'])
+    campos=[('VISTORIA',f"#{r['id']:06d}"),('PLACA',r['placa_registro']),('MOTO',r['moto_registro']),('TIPO',r['tipo']),('DATA / HORA',br(r['data'])+' '+r['hora']),('KM',r['km']),('COMBUSTÍVEL',r['combustivel']),('RESULTADO',r['resultado']),('CONTRATO',f"#{r['locacao_id']:06d}" if r['locacao_id'] else 'SEM VÍNCULO'),('LOCATÁRIO',r['locatario_registro'] or '-'),('RESPONSÁVEL',r['responsavel']),('AVARIAS',r['avarias'] or '-'),('OBSERVAÇÕES',r['observacoes'] or '-')]
+    campos+=list(check.items())
+    campos += [(f"ANEXO {i+1} ({a['tipo']})", f"{a['nome']} - {tamanho_mb(a['tamanho'])}") for i,a in enumerate(anexos)]
+    pdf=pdf_tabela(EMPRESA,'RELATÓRIO DE VISTORIA Nº '+str(r['id']).zfill(6),['CAMPO / ITEM','INFORMAÇÃO'],[{'CAMPO / ITEM':k,'INFORMAÇÃO':v} for k,v in campos],nota='OS ARQUIVOS DE FOTO E VÍDEO ESTÃO REGISTRADOS NA VISTORIA ONLINE; ESTE PDF LISTA OS ANEXOS, SEM INCORPORÁ-LOS.')
+    st.download_button('GERAR RELATÓRIO DA VISTORIA (PDF)',pdf,file_name=f"vistoria_{r['placa_registro']}_{r['id']:06d}.pdf",mime='application/pdf',key='vpdf_'+str(r['id']),on_click='ignore',width='stretch')
+    st.divider(); st.subheader('FOTOS E VÍDEOS ANEXADOS')
+    if anexos:
+        tabela([{'ARQUIVO':a['nome'],'TIPO':a['tipo'],'TAMANHO':tamanho_mb(a['tamanho']),'ANEXADO POR':a['responsavel']} for a in anexos])
+        a=select_reg('SELECIONE O ARQUIVO PARA CONSULTAR',anexos,lambda a:f"{a['nome']} — {a['tipo']} — {tamanho_mb(a['tamanho'])}",'v_anexo_sel_'+str(r['id']))
+        if a:
+            chave=(r['id'],a['id'])
+            if st.button('ABRIR ARQUIVO',key='v_abrir_'+str(r['id']),type='primary'):
+                st.session_state.vistoria_preview=chave
+            if st.session_state.get('vistoria_preview')==chave:
+                try:
+                    with st.spinner('CARREGANDO ANEXO...'): arquivo=db.obter_anexo_vistoria(r['id'],a['id'])
+                    if arquivo['mime'] in ('image/jpeg','image/png','image/webp'):
+                        st.image(arquivo['conteudo'],caption=arquivo['nome'],width='stretch')
+                    elif arquivo['mime'] in ('video/mp4','video/webm','video/quicktime'):
+                        st.video(arquivo['conteudo'],format=arquivo['mime'])
+                        st.caption('SE O VÍDEO NÃO REPRODUZIR NESTE NAVEGADOR, BAIXE O ARQUIVO ORIGINAL.')
+                    else: st.info('ESTE FORMATO DE FOTO PODE NÃO TER PRÉVIA NO NAVEGADOR. BAIXE O ORIGINAL.')
+                    st.download_button('BAIXAR ARQUIVO ORIGINAL',arquivo['conteudo'],file_name=arquivo['nome'],mime=arquivo['mime'],key='v_baixar_'+str(a['id']),on_click='ignore',width='stretch')
+                except ErroValidacao as e: st.error(str(e))
+                except Exception:
+                    traceback.print_exc(); st.error('NÃO FOI POSSÍVEL CARREGAR O ANEXO. TENTE NOVAMENTE.')
+    else: st.info('NENHUM ANEXO REGISTRADO NESTA VISTORIA.')
+    if len(anexos)<MAX_ARQUIVOS and r['tamanho_anexos']<MAX_TOTAL:
+        with st.expander('ADICIONAR MAIS FOTOS OU VÍDEOS',expanded=False):
+            st.caption(f"ESPAÇO UTILIZADO NESTA VISTORIA: {tamanho_mb(r['tamanho_anexos'])} DE {MAX_TOTAL//MB} MB; {len(anexos)} DE {MAX_ARQUIVOS} ARQUIVOS.")
+            seq=st.session_state.get('v_anexo_seq',0)
+            prefixo=f"v_extra_{r['id']}_{seq}"
+            with st.form(prefixo,clear_on_submit=False):
+                fotos,videos=_campos_anexos(prefixo)
+                salvar=st.form_submit_button('SALVAR NOVOS ANEXOS',type='primary',width='stretch')
+            if salvar:
+                def acrescentar():
+                    db.adicionar_anexos_vistoria(AUTOR,r['id'],_uploads(fotos,videos))
+                    st.session_state.v_anexo_seq=seq+1
+                    st.session_state.vistoria_preview=None
+                op(acrescentar,'NOVOS ANEXOS SALVOS COM SUCESSO.')
+    else: st.caption('LIMITE DE ARQUIVOS OU DE ESPAÇO DESTA VISTORIA ATINGIDO.')
+
+
+def vistorias_page():
+    header('VISTORIAS','REGISTRO DAS CONDIÇÕES DA MOTO E HISTÓRICO DE FOTOS E VÍDEOS POR PLACA.')
+    if ADMIN:
+        uso=db.armazenamento_vistorias(); st.caption(f"ANEXOS ARMAZENADOS NO BANCO: {uso['quantidade']} ARQUIVO(S) — {tamanho_mb(uso['tamanho'])}.")
+    t1,t2=st.tabs(['NOVA VISTORIA','HISTÓRICO POR PLACA'])
+    with t1:
+        placa=placa_normalizada(st.text_input('INFORME A PLACA DA MOTO *',max_chars=8,placeholder='ABC1D23',key='vistoria_nova_placa'))
+        if placa:
+            moto=next((m for m in db.frota() if m['placa']==placa),None)
+            if not moto:
+                st.warning('PLACA NÃO ENCONTRADA NA FROTA. VERIFIQUE A PLACA OU CADASTRE A MOTO.')
+            else:
+                st.success(f"MOTO LOCALIZADA: {moto['marca']} {moto['modelo']} — {moto['placa']} | {moto['situacao']}")
+                if not moto['ativo']: st.info('MOTO INATIVA: A VISTORIA AINDA PODE SER REGISTRADA PARA FINS DE HISTÓRICO.')
+                contratos=db.contratos_para_vistoria(moto['id']); mapa={r['id']:r for r in contratos}; ids=[None,*mapa]
+                seq=st.session_state.get('v_form_seq',0); prefixo=f"v_nova_{moto['id']}_{seq}"
+                with st.form(prefixo,clear_on_submit=False):
+                    a,b,c=st.columns(3)
+                    tipo=a.selectbox('TIPO DE VISTORIA *',list(TIPOS_VISTORIA)); data=b.date_input('DATA DA VISTORIA *',value=hoje(),max_value=hoje(),format='DD/MM/YYYY'); hora=c.time_input('HORA DA VISTORIA *',value=agora_local().time().replace(second=0,microsecond=0),step=60)
+                    loc=st.selectbox('VINCULAR CONTRATO (OPCIONAL)',ids,index=1 if contratos and contratos[0]['status']=='ATIVA' else 0,format_func=lambda x:'SEM VÍNCULO' if x is None else f"#{x:06d} — {mapa[x]['cliente']} — {mapa[x]['status']} ({br(mapa[x]['inicio'])})")
+                    a,b=st.columns(2); km=a.number_input('QUILOMETRAGEM NA VISTORIA (KM) *',min_value=0,max_value=9999999,value=min(moto['km'],9999999),step=1); combustivel=b.selectbox('NÍVEL DE COMBUSTÍVEL',list(COMBUSTIVEL))
+                    st.subheader('CHECKLIST DA MOTOCICLETA')
+                    st.caption('MARQUE O ESTADO DE CADA ITEM. ITENS NÃO AVALIADOS DEVEM PERMANECER COMO NÃO VERIFICADO.')
+                    check={}; cols=st.columns(2)
+                    for i,item in enumerate(CHECKLIST): check[item]=cols[i%2].selectbox(item,list(CONDICOES),key=prefixo+'_item_'+str(i))
+                    avarias=st.text_area('DESCRIÇÃO DAS AVARIAS',max_chars=2500,placeholder='DESCREVA RISCOS, AMASSADOS, PEÇAS QUEBRADAS OU OUTRAS AVARIAS IDENTIFICADAS.'); obs=st.text_area('OBSERVAÇÕES',max_chars=2500)
+                    st.subheader('FOTOS E VÍDEOS'); fotos,videos=_campos_anexos(prefixo)
+                    salvar=st.form_submit_button('REGISTRAR VISTORIA',type='primary',width='stretch')
+                if salvar:
+                    def registrar():
+                        id_=db.criar_vistoria(AUTOR,placa,loc,tipo,data,hora,km,combustivel,check,avarias,obs,_uploads(fotos,videos))
+                        st.session_state.v_form_seq=seq+1
+                        st.session_state.ultima_vistoria=id_
+                    op(registrar,'VISTORIA REGISTRADA COM SUCESSO. CONSULTE O HISTÓRICO PELA PLACA.')
+        else: st.info('DIGITE A PLACA DA MOTOCICLETA CADASTRADA PARA INICIAR.')
+    with t2:
+        a,b=st.columns([1,1]); placa_h=placa_normalizada(a.text_input('PESQUISAR PLACA *',max_chars=8,placeholder='ABC1D23',key='vistoria_hist_placa')); filtro=b.selectbox('TIPO DE VISTORIA',['TODAS',*TIPOS_VISTORIA],key='vistoria_hist_tipo')
+        a,b=st.columns(2); ini=a.date_input('DATA INICIAL',value=None,format='DD/MM/YYYY',key='vistoria_ini'); fim=b.date_input('DATA FINAL',value=None,format='DD/MM/YYYY',key='vistoria_fim')
+        if ini and fim and ini>fim: st.error('A DATA INICIAL NÃO PODE SER POSTERIOR À DATA FINAL.')
+        elif placa_h:
+            rows=db.vistorias(placa_h,None if filtro=='TODAS' else filtro,ini,fim)
+            tabela(vistorias_tab(rows))
+            if rows:
+                r=select_reg('SELECIONE A VISTORIA PARA CONSULTAR',rows,lambda r:f"#{r['id']:06d} — {br(r['data'])} {r['hora']} — {r['tipo']} — {r['resultado']}",'vistoria_sel')
+                if r: _mostrar_vistoria(r)
+        else: st.info('INFORME A PLACA PARA CONSULTAR O HISTÓRICO DE VISTORIAS E ANEXOS.')
+
+
 def relatorios_page():
     header('RELATÓRIOS GERENCIAIS','CONSULTAS, FILTROS E EXPORTAÇÃO EM PDF OU CSV.')
-    tipo=st.selectbox('SELECIONE O RELATÓRIO',['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','MULTAS','RESULTADO FINANCEIRO'])
+    tipo=st.selectbox('SELECIONE O RELATÓRIO',['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','MULTAS','VISTORIAS','RESULTADO FINANCEIRO'])
     cols=[]; res=[]; resumo=[]; nota=None
     if tipo=='FROTA':
         s=st.selectbox('SITUAÇÃO',['TODAS','DISPONÍVEL','ALUGADA','EM MANUTENÇÃO','INATIVA']); arr=[r for r in db.frota() if s=='TODAS' or r['situacao']==s]; res=motos_tab(arr); cols=['PLACA','MARCA','MODELO','ANO','COR','KM','SITUAÇÃO']
@@ -479,6 +615,10 @@ def relatorios_page():
             arr=[r for r in db.manutencoes() if dentro(r['abertura'])]; res=manut_tab(arr); cols=['ORDEM','PLACA','ABERTURA','CONCLUSÃO','DESCRIÇÃO','FORNECEDOR','KM','CUSTO','SITUAÇÃO']; resumo.append('CUSTOS REGISTRADOS (INCLUINDO ESTIMATIVAS DE ORDENS ABERTAS): '+moeda(sum(r['custo'] for r in arr)))
         elif tipo=='MULTAS':
             arr=[r for r in db.multas() if dentro(r['data_infracao'])]; res=multa_tab(arr); cols=['MULTA','PLACA','LOCATÁRIO','INFRAÇÃO','VENCIMENTO','DESCRIÇÃO','VALOR','PAGO','REEMBOLSO','SITUAÇÃO']
+        elif tipo=='VISTORIAS':
+            a,b=st.columns(2); placa=placa_normalizada(a.text_input('PLACA (OPCIONAL)',max_chars=8,key='rel_v_placa')); t=b.selectbox('TIPO DE VISTORIA',['TODAS',*TIPOS_VISTORIA],key='rel_v_tipo')
+            arr=db.vistorias(placa or None,None if t=='TODAS' else t,ini,fim); res=vistorias_tab(arr); cols=['VISTORIA','PLACA','TIPO','DATA','HORA','MOTO','KM','RESULTADO','ANEXOS','RESPONSÁVEL']
+            nota='ESTE RELATÓRIO LISTA AS VISTORIAS E A QUANTIDADE DE ANEXOS. CONSULTE OS ARQUIVOS ORIGINAIS NO MÓDULO VISTORIAS.'
         elif tipo=='RESULTADO FINANCEIRO':
             receb=sum(r['valor'] for r in db.pagamentos() if not r['estornado'] and dentro(r['data'])); manut=sum(r['custo'] for r in db.manutencoes() if r['status']=='CONCLUÍDA' and dentro(r['fechamento'])); multas=db.multas(); multa=sum(r['valor_pago'] for r in multas if dentro(r['data_pagamento'])); reemb=sum(r['reembolso'] for r in multas if dentro(r['data_reembolso'])); total=receb+reemb-manut-multa
             a,b,c=st.columns(3); a.metric('ENTRADAS REGISTRADAS',moeda(receb+reemb)); b.metric('SAÍDAS REGISTRADAS',moeda(manut+multa)); c.metric('RESULTADO OPERACIONAL',moeda(total))
@@ -487,7 +627,7 @@ def relatorios_page():
     for s in resumo: st.caption(s)
     tabela(res,cols)
     if nota: st.info(nota)
-    exportar(tipo,res,cols,'relatorio_'+str(['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','MULTAS','RESULTADO FINANCEIRO'].index(tipo)),resumo,nota)
+    exportar(tipo,res,cols,'relatorio_'+str(['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','MULTAS','VISTORIAS','RESULTADO FINANCEIRO'].index(tipo)),resumo,nota)
 
 
 def usuarios_page():
@@ -507,7 +647,7 @@ def usuarios_page():
     with t4:
         termo=st.text_input('PESQUISAR POR USUÁRIO OU AÇÃO',key='audit_search'); logs=busca(db.read('SELECT * FROM auditoria ORDER BY id DESC LIMIT 1000'),termo,['usuario','acao','detalhe']); tabela([{'DATA E HORA':dt.datetime.fromisoformat(r['criado_em']).astimezone(__import__('zoneinfo').ZoneInfo('America/Sao_Paulo')).strftime('%d/%m/%Y %H:%M:%S'),'USUÁRIO':r['usuario'],'AÇÃO':r['acao'],'DETALHE':r['detalhe']} for r in logs])
 
-paginas={'VISÃO GERAL':dashboard,'FROTA DE MOTOS':frota_page,'LOCATÁRIOS':clientes_page,'CONTRATOS DE LOCAÇÃO':locacoes_page}
+paginas={'VISÃO GERAL':dashboard,'FROTA DE MOTOS':frota_page,'LOCATÁRIOS':clientes_page,'CONTRATOS DE LOCAÇÃO':locacoes_page,'VISTORIAS':vistorias_page}
 if ADMIN:
     paginas.update({'FINANCEIRO':financeiro_page,'MANUTENÇÃO':manutencao_page,'MULTAS':multas_page,'RELATÓRIOS GERENCIAIS':relatorios_page,'GESTÃO DE USUÁRIOS':usuarios_page})
 
@@ -522,7 +662,7 @@ with st.sidebar:
     st.markdown(f'**{usuario["nome"]}**')
     st.caption(usuario['perfil'])
     if st.button('SAIR',width='stretch'): st.session_state.clear(); st.rerun()
-    st.caption('LOCADORA SUPERA • V2.0')
+    st.caption('LOCADORA SUPERA • V3.0')
 
 if msg:=st.session_state.pop('flash',None): st.success(msg)
 paginas[st.session_state.pagina]()
