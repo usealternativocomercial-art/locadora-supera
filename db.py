@@ -1,4 +1,4 @@
-"""Persistência e regras de negócio do Sistema de Locação de Motos V3."""
+"""Persistência e regras de negócio do Sistema de Locação de Veículos V4."""
 from __future__ import annotations
 import contextlib
 import datetime as dt
@@ -13,7 +13,8 @@ import time
 from decimal import Decimal, ROUND_HALF_UP
 from calendar import monthrange
 
-VERSAO_MODULO = "3.0"
+VERSAO_MODULO = "4.0"
+from oleo import TIPOS_VEICULO, STATUS_OLEO, RESPONSAVEIS, situacao_oleo, km_valido
 
 class ErroValidacao(Exception):
     pass
@@ -154,6 +155,8 @@ class Database:
           'CREATE INDEX IF NOT EXISTS ix_vistorias_moto_data ON vistorias(moto_id,data)',
           'CREATE INDEX IF NOT EXISTS ix_vistorias_placa ON vistorias(placa_registro)',
           'CREATE INDEX IF NOT EXISTS ix_vistoria_anexos ON vistoria_anexos(vistoria_id)',
+          f'''CREATE TABLE IF NOT EXISTS trocas_oleo (id {pk}, moto_id {fk} NOT NULL REFERENCES motos(id), placa_registro TEXT NOT NULL, tipo_registro TEXT NOT NULL, data TEXT NOT NULL, km INTEGER NOT NULL CHECK(km>=0), realizado_por TEXT NOT NULL, observacoes TEXT NOT NULL DEFAULT '', usuario TEXT NOT NULL, criado_em TEXT NOT NULL, UNIQUE(moto_id,data,km))''',
+          'CREATE INDEX IF NOT EXISTS ix_trocas_oleo_moto_km ON trocas_oleo(moto_id,km DESC,data DESC,id DESC)',
         ]
         with self.con(write=True) as c:
             for sql in schema:
@@ -161,6 +164,7 @@ class Database:
             # Migração incremental V1 -> V2: apenas colunas novas, sem apagar
             # registros, usuários, pagamentos ou alterar contratos antigos.
             migrations={
+                'motos': {'tipo_veiculo':"TEXT NOT NULL DEFAULT 'MOTO' CHECK(tipo_veiculo IN ('MOTO','CARRO'))"},
                 'clientes': {'rg':"TEXT NOT NULL DEFAULT ''",'nacionalidade':"TEXT NOT NULL DEFAULT ''",'estado_civil':"TEXT NOT NULL DEFAULT ''",'profissao':"TEXT NOT NULL DEFAULT ''"},
                 'locacoes': {'tipo_contrato':"TEXT NOT NULL DEFAULT 'LEGADO'",'prazo_minimo_fim':"TEXT NOT NULL DEFAULT ''",'valor_residual':'INTEGER NOT NULL DEFAULT 0','contrato_json':"TEXT NOT NULL DEFAULT ''"},
             }
@@ -173,6 +177,10 @@ class Database:
                     for col, definicao in colunas.items():
                         if col not in existentes:
                             self.q(c,f'ALTER TABLE {tabela} ADD COLUMN {col} {definicao}')
+
+            # Aproveita as leituras anteriores à V4, sem reduzir o hodômetro.
+            self.q(c,'''UPDATE motos SET km=(SELECT MAX(v.km) FROM vistorias v WHERE v.moto_id=motos.id)
+                        WHERE EXISTS(SELECT 1 FROM vistorias v WHERE v.moto_id=motos.id AND v.km>motos.km)''')
 
     def possui_usuarios(self):
         return bool(self.first('SELECT id FROM usuarios LIMIT 1'))
@@ -255,21 +263,30 @@ class Database:
 
     def salvar_moto(self, autor, dados, id_=None):
         d = {k:caixa(dados.get(k)) for k in ('marca','modelo','cor','renavam','chassi','observacoes')}
-        d.update(placa=placa_normalizada(dados.get('placa')),ano=int(dados.get('ano',0)),km=int(dados.get('km',0)),ativo=int(dados.get('ativo',1)))
+        try: km=km_valido(dados.get('km',0))
+        except ValueError as e: raise ErroValidacao(str(e)) from e
+        d.update(placa=placa_normalizada(dados.get('placa')),ano=int(dados.get('ano',0)),km=km,ativo=int(dados.get('ativo',1)))
         if not re.fullmatch(r'[A-Z]{3}\d[A-Z0-9]\d{2}',d['placa']) or not d['marca'] or not d['modelo'] or d['ano'] < 1900 or d['km']<0:
             raise ErroValidacao('PREENCHA PLACA VÁLIDA, MARCA, MODELO, ANO E KM.')
+        tipo=caixa(dados.get('tipo_veiculo'))
+        if tipo and tipo not in TIPOS_VEICULO: raise ErroValidacao('TIPO DE VEÍCULO INVÁLIDO.')
         with self.con(write=True) as c:
             dup = self.one(c,'SELECT id FROM motos WHERE placa=?',(d['placa'],))
             if dup and dup['id'] != id_: raise ErroValidacao('PLACA JÁ CADASTRADA.')
             if id_:
                 r=self.lock(c,'motos',id_)
-                if not r: raise ErroValidacao('MOTO NÃO ENCONTRADA.')
+                if not r: raise ErroValidacao('VEÍCULO NÃO ENCONTRADO.')
+                d['tipo_veiculo']=tipo or r['tipo_veiculo']
+                if d['tipo_veiculo']!=r['tipo_veiculo'] and self.one(c,'SELECT id FROM locacoes WHERE moto_id=?',(id_,)):
+                    raise ErroValidacao('NÃO É POSSÍVEL ALTERAR O TIPO DE UM VEÍCULO COM HISTÓRICO DE LOCAÇÕES.')
                 if not d['ativo'] and self.one(c,"SELECT id FROM locacoes WHERE moto_id=? AND status='ATIVA'",(id_,)):
                     raise ErroValidacao('ENCERRE A LOCAÇÃO ATIVA ANTES DE INATIVAR.')
                 if d['km'] < r['km']: raise ErroValidacao('A QUILOMETRAGEM NÃO PODE DIMINUIR.')
                 self.update(c,'motos',id_,d)
-            else: id_=self.insert(c,'motos',d)
-            self.audit(c,autor,'SALVAR MOTO',f'{id_} - {d["placa"]}')
+            else:
+                d['tipo_veiculo']=tipo or 'MOTO'
+                id_=self.insert(c,'motos',d)
+            self.audit(c,autor,'SALVAR VEÍCULO',f'{id_} - {d["placa"]}')
             return id_
 
     def frota(self):
@@ -285,12 +302,13 @@ class Database:
             moto=self.lock(c,'motos',moto_id)
             cliente=self.lock(c,'clientes',cliente_id)
             if not cliente or not cliente['ativo'] or not moto or not moto['ativo']:
-                raise ErroValidacao('CLIENTE OU MOTO INATIVA/INEXISTENTE.')
+                raise ErroValidacao('CLIENTE OU VEÍCULO INATIVO/INEXISTENTE.')
             if self.one(c,"SELECT id FROM locacoes WHERE moto_id=? AND status='ATIVA'",(moto_id,)) or self.one(c,"SELECT id FROM manutencoes WHERE moto_id=? AND status='ABERTA' AND bloqueia=1",(moto_id,)):
-                raise ErroValidacao('MOTO INDISPONÍVEL PARA LOCAÇÃO.')
-            if km<moto['km']: raise ErroValidacao('KM DE SAÍDA INFERIOR AO CADASTRO DA MOTO.')
+                raise ErroValidacao('VEÍCULO INDISPONÍVEL PARA LOCAÇÃO.')
+            if km<moto['km']: raise ErroValidacao('KM DE SAÍDA INFERIOR AO CADASTRO DO VEÍCULO.')
             extras={}
             if contrato is not None:
+                if moto['tipo_veiculo']!='MOTO': raise ErroValidacao('O MODELO DE CONTRATO ATUAL É EXCLUSIVO PARA MOTOS. REGISTRE A LOCAÇÃO DO CARRO COM CONTRATO EXTERNO.')
                 if modalidade!='SEMANAL': raise ErroValidacao('OS NOVOS CONTRATOS DEVEM SER SEMANAIS.')
                 from contratos import preparar_snapshot, PROMESSA
                 try:
@@ -302,6 +320,7 @@ class Database:
                 except (ValueError, TypeError) as e:
                     raise ErroValidacao(str(e)) from e
             else:
+                if moto['tipo_veiculo']=='CARRO': extras={'tipo_contrato':'CARRO - CONTRATO EXTERNO'}
                 if previsao_fim and data_periodo(vencimento,modalidade,qtd-1)>previsao_fim:
                     raise ErroValidacao('HÁ VENCIMENTOS APÓS A PREVISÃO DE DEVOLUÇÃO. AJUSTE A QUANTIDADE OU A DATA.')
                 vencimentos=[data_periodo(vencimento,modalidade,n) for n in range(qtd)]
@@ -396,9 +415,9 @@ class Database:
         if not caixa(descricao) or custo<0 or data>hoje(): raise ErroValidacao('PREENCHA DESCRIÇÃO E CUSTO VÁLIDO.')
         with self.con(write=True) as c:
             m=self.lock(c,'motos',moto_id)
-            if not m or km<m['km']: raise ErroValidacao('MOTO OU KM INVÁLIDO.')
+            if not m or km<m['km']: raise ErroValidacao('VEÍCULO OU KM INVÁLIDO.')
             if bloqueia and self.one(c,"SELECT id FROM locacoes WHERE moto_id=? AND status='ATIVA'",(moto_id,)):
-                raise ErroValidacao('MOTO ALUGADA. ENCERRE A LOCAÇÃO OU REGISTRE MANUTENÇÃO SEM BLOQUEIO.')
+                raise ErroValidacao('VEÍCULO ALUGADO. ENCERRE A LOCAÇÃO OU REGISTRE MANUTENÇÃO SEM BLOQUEIO.')
             id_=self.insert(c,'manutencoes',dict(moto_id=moto_id,abertura=str(data),km=km,descricao=caixa(descricao),fornecedor=caixa(fornecedor),custo=custo,status='ABERTA',bloqueia=int(bloqueia)))
             self.update(c,'motos',moto_id,dict(km=km))
             self.audit(c,autor,'ABRIR MANUTENÇÃO',f'ORDEM Nº {id_}')
@@ -418,10 +437,10 @@ class Database:
     def criar_multa(self,autor,moto_id,locacao_id,data,vencimento,protocolo,descricao,valor,observacoes):
         if valor<=0 or not caixa(descricao) or data>hoje() or (vencimento and vencimento<data): raise ErroValidacao('VERIFIQUE DESCRIÇÃO, VALOR E VENCIMENTO.')
         with self.con(write=True) as c:
-            if not self.one(c,'SELECT id FROM motos WHERE id=?',(moto_id,)): raise ErroValidacao('MOTO INVÁLIDA.')
+            if not self.one(c,'SELECT id FROM motos WHERE id=?',(moto_id,)): raise ErroValidacao('VEÍCULO INVÁLIDO.')
             if locacao_id:
                 l=self.one(c,'SELECT * FROM locacoes WHERE id=? AND moto_id=?',(locacao_id,moto_id))
-                if not l or l['status']=='CANCELADA' or str(data)<l['inicio'] or (l['fim'] and str(data)>l['fim']): raise ErroValidacao('LOCAÇÃO NÃO CORRESPONDE À MOTO OU À DATA DA INFRAÇÃO.')
+                if not l or l['status']=='CANCELADA' or str(data)<l['inicio'] or (l['fim'] and str(data)>l['fim']): raise ErroValidacao('LOCAÇÃO NÃO CORRESPONDE AO VEÍCULO OU À DATA DA INFRAÇÃO.')
             id_=self.insert(c,'multas',dict(moto_id=moto_id,locacao_id=locacao_id,data_infracao=str(data),vencimento=str(vencimento or ''),protocolo=caixa(protocolo),descricao=caixa(descricao),valor=valor,observacoes=caixa(observacoes)))
             self.audit(c,autor,'CADASTRAR MULTA',f'MULTA Nº {id_}')
             return id_
@@ -450,25 +469,30 @@ class Database:
     def criar_vistoria(self,autor,placa,locacao_id,tipo,data,hora,km,combustivel,checklist,avarias,observacoes,anexos=None):
         from vistorias import validar_inspecao,validar_anexos
         try:
-            dados=validar_inspecao(tipo,data,hora,km,combustivel,checklist,avarias,observacoes)
             arquivos=validar_anexos(anexos)
         except (ValueError,TypeError) as e: raise ErroValidacao(str(e)) from e
-        dados['checklist']=json.dumps(dados['checklist'],ensure_ascii=False)
         placa=placa_normalizada(placa)
         with self.con(write=True) as c:
             ref=self.one(c,'SELECT id FROM motos WHERE placa=?',(placa,))
-            if not ref: raise ErroValidacao('PLACA NÃO ENCONTRADA. CADASTRE A MOTO PRIMEIRO.')
+            if not ref: raise ErroValidacao('PLACA NÃO ENCONTRADA. CADASTRE O VEÍCULO PRIMEIRO.')
             m=self.lock(c,'motos',ref['id'])
             if not m or m['placa']!=placa: raise ErroValidacao('A PLACA FOI ATUALIZADA. PESQUISE NOVAMENTE.')
+            try:
+                dados=validar_inspecao(tipo,data,hora,km,combustivel,checklist,avarias,observacoes,m['tipo_veiculo'])
+            except (ValueError,TypeError) as e: raise ErroValidacao(str(e)) from e
+            dados['checklist']=json.dumps(dados['checklist'],ensure_ascii=False)
             locatario=''
             if locacao_id is not None:
                 l=self.one(c,'''SELECT l.moto_id,l.status,l.inicio,l.fim,c.nome AS cliente FROM locacoes l JOIN clientes c ON c.id=l.cliente_id WHERE l.id=?''',(locacao_id,))
-                if not l or l['moto_id']!=m['id'] or l['status']=='CANCELADA': raise ErroValidacao('CONTRATO NÃO CORRESPONDE À MOTO.')
+                if not l or l['moto_id']!=m['id'] or l['status']=='CANCELADA': raise ErroValidacao('CONTRATO NÃO CORRESPONDE AO VEÍCULO.')
                 if str(data)<l['inicio'] or (l['status']=='ENCERRADA' and l['fim'] and str(data)>l['fim']):
                     raise ErroValidacao('DATA DA VISTORIA FORA DO PERÍODO DO CONTRATO. SELECIONE O CONTRATO CORRETO OU NÃO VINCULE.')
                 locatario=l['cliente']
             id_=self.insert(c,'vistorias',dict(moto_id=m['id'],locacao_id=locacao_id,placa_registro=m['placa'],moto_registro=f"{m['marca']} {m['modelo']}",locatario_registro=locatario,responsavel=autor,criado_em=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),**dados))
             self._gravar_anexos_vistoria(c,autor,id_,arquivos)
+            if dados['km']>m['km']:
+                self.update(c,'motos',m['id'],dict(km=dados['km']))
+                self.audit(c,autor,'ATUALIZAR KM POR VISTORIA',f"{placa}: {m['km']} -> {dados['km']} KM, VISTORIA Nº {id_}")
             self.audit(c,autor,'REGISTRAR VISTORIA',f'VISTORIA Nº {id_} - {placa} - {tipo} - {len(arquivos)} ANEXO(S)')
             return id_
 
@@ -509,3 +533,65 @@ class Database:
 
     def armazenamento_vistorias(self):
         return self.first('SELECT COUNT(*) AS quantidade,COALESCE(SUM(tamanho),0) AS tamanho FROM vistoria_anexos')
+
+    # V4: histórico de trocas e alerta por distância percorrida.
+    def _veiculo_por_placa(self,c,placa):
+        placa=placa_normalizada(placa)
+        ref=self.one(c,'SELECT id FROM motos WHERE placa=?',(placa,))
+        if not ref: raise ErroValidacao('PLACA NÃO ENCONTRADA NA FROTA.')
+        m=self.lock(c,'motos',ref['id'])
+        if not m or m['placa']!=placa: raise ErroValidacao('A PLACA FOI ALTERADA. PESQUISE NOVAMENTE.')
+        return m
+
+    def atualizar_km(self,autor,placa,km,observacoes=''):
+        try: km=km_valido(km)
+        except ValueError as e: raise ErroValidacao(str(e)) from e
+        obs=caixa(observacoes)
+        if len(obs)>1000: raise ErroValidacao('LIMITE DE 1.000 CARACTERES NAS OBSERVAÇÕES.')
+        with self.con(write=True) as c:
+            m=self._veiculo_por_placa(c,placa)
+            if km<m['km']: raise ErroValidacao('O KM INFORMADO NÃO PODE SER INFERIOR AO KM ATUAL.')
+            if km==m['km']: raise ErroValidacao('O KM INFORMADO É IGUAL AO KM ATUAL.')
+            self.update(c,'motos',m['id'],dict(km=km))
+            self.audit(c,autor,'ATUALIZAR KM MANUAL',f"{m['placa']}: {m['km']} -> {km} KM. {obs}")
+
+    def registrar_troca_oleo(self,autor,placa,data,km,realizado_por,observacoes=''):
+        try: km=km_valido(km)
+        except ValueError as e: raise ErroValidacao(str(e)) from e
+        if not isinstance(data,dt.date) or isinstance(data,dt.datetime) or data>hoje():
+            raise ErroValidacao('INFORME UMA DATA DE TROCA VÁLIDA, NÃO FUTURA.')
+        realizado_por=caixa(realizado_por); obs=caixa(observacoes)
+        if realizado_por not in RESPONSAVEIS or len(obs)>1000:
+            raise ErroValidacao('CONFIRA O RESPONSÁVEL E O LIMITE DE 1.000 CARACTERES NAS OBSERVAÇÕES.')
+        with self.con(write=True) as c:
+            m=self._veiculo_por_placa(c,placa)
+            if self.one(c,'SELECT id FROM trocas_oleo WHERE moto_id=? AND data=? AND km=?',(m['id'],str(data),km)):
+                raise ErroValidacao('ESTA TROCA DE ÓLEO JÁ FOI REGISTRADA.')
+            # Não aceita histórico contraditório (data antiga com KM superior a uma troca posterior, ou vice-versa).
+            if self.one(c,'SELECT id FROM trocas_oleo WHERE moto_id=? AND ((data<? AND km>?) OR (data>? AND km<?))',(m['id'],str(data),km,str(data),km)):
+                raise ErroValidacao('A DATA E O KM NÃO SÃO COMPATÍVEIS COM O HISTÓRICO DE TROCAS.')
+            id_=self.insert(c,'trocas_oleo',dict(moto_id=m['id'],placa_registro=m['placa'],tipo_registro=m['tipo_veiculo'],data=str(data),km=km,realizado_por=realizado_por,observacoes=obs,usuario=autor,criado_em=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')))
+            if km>m['km']:
+                self.update(c,'motos',m['id'],dict(km=km))
+            self.audit(c,autor,'REGISTRAR TROCA DE ÓLEO',f"TROCA Nº {id_} - {m['placa']} - {km} KM - {br(data)}")
+            return id_
+
+    def controle_oleo(self, incluir_inativos=False):
+        rows=self.read("""SELECT m.id,m.placa,m.tipo_veiculo,m.marca,m.modelo,m.km,m.ativo,
+                    t.km AS ultima_km,t.data AS ultima_data,t.realizado_por AS ultimo_responsavel,
+                    c.nome AS cliente
+                    FROM motos m LEFT JOIN trocas_oleo t ON t.id=(SELECT id FROM trocas_oleo
+                    WHERE moto_id=m.id ORDER BY km DESC,data DESC,id DESC LIMIT 1)
+                    LEFT JOIN locacoes l ON l.moto_id=m.id AND l.status='ATIVA'
+                    LEFT JOIN clientes c ON c.id=l.cliente_id
+                    WHERE (?=1 OR m.ativo=1)""",(int(incluir_inativos),))
+        for r in rows:
+            r.update(situacao_oleo(r['tipo_veiculo'],r['km'],r['ultima_km']))
+        return sorted(rows,key=lambda r:(STATUS_OLEO.index(r['status_oleo']),r['restante'] if r['restante'] is not None else 0,r['placa']))
+
+    def historico_trocas(self,placa=None):
+        cond=''; args=()
+        if placa:
+            p=placa_normalizada(placa); cond=' WHERE (m.placa=? OR t.placa_registro=?)'; args=(p,p)
+        return self.read("""SELECT t.*,m.placa AS placa_atual,m.marca,m.modelo
+                    FROM trocas_oleo t JOIN motos m ON m.id=t.moto_id"""+cond+' ORDER BY t.data DESC,t.km DESC,t.id DESC',args)

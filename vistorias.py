@@ -14,6 +14,14 @@ CHECKLIST=(
     'MOTOR E FUNCIONAMENTO','NÍVEL DE ÓLEO E VAZAMENTOS','CORRENTE / TRANSMISSÃO',
     'CARENAGENS E PINTURA','TANQUE E BANCO','CHAVE E DOCUMENTAÇÃO',
 )
+CHECKLIST_CARRO=(
+    'PNEUS E ESTEPE','RODAS E AROS','FREIOS','SUSPENSÃO',
+    'FARÓIS, LANTERNAS E SETAS','RETROVISORES','PAINEL E HODÔMETRO','BUZINA',
+    'MOTOR E FUNCIONAMENTO','NÍVEL DE ÓLEO E VAZAMENTOS','CÂMBIO E TRANSMISSÃO',
+    'CARROCERIA E PINTURA','VIDROS E LIMPADORES','BANCOS E INTERIOR',
+    'CINTOS DE SEGURANÇA','AR-CONDICIONADO','CHAVE E DOCUMENTAÇÃO','ACESSÓRIOS E FERRAMENTAS',
+)
+def checklist_veiculo(tipo): return CHECKLIST_CARRO if tipo=='CARRO' else CHECKLIST
 CONDICOES=('NÃO VERIFICADO','OK','COM AVARIA','NÃO SE APLICA')
 COMBUSTIVEL=('NÃO INFORMADO','RESERVA / VAZIO','1/4','1/2','3/4','CHEIO')
 FOTO_EXT=('jpg','jpeg','png','webp','heic','heif')
@@ -30,7 +38,7 @@ def agora_local(): return datetime.now(TZ)
 def caixa(v): return str(v or '').strip().upper()
 def tamanho_mb(n): return f'{int(n or 0)/MB:.2f}'.replace('.',',')+' MB'
 
-def validar_inspecao(tipo,data,hora,km,combustivel,checklist,avarias,observacoes):
+def validar_inspecao(tipo,data,hora,km,combustivel,checklist,avarias,observacoes,tipo_veiculo="MOTO"):
     if tipo not in TIPOS_VISTORIA: raise ValueError('SELECIONE UM TIPO DE VISTORIA VÁLIDO.')
     if not isinstance(data,date) or not isinstance(hora,time): raise ValueError('DATA OU HORA DE VISTORIA INVÁLIDA.')
     momento=datetime.combine(data,hora).replace(tzinfo=TZ)
@@ -39,7 +47,7 @@ def validar_inspecao(tipo,data,hora,km,combustivel,checklist,avarias,observacoes
     except (ValueError,TypeError): raise ValueError('INFORME A QUILOMETRAGEM.')
     if not 0<=km<=9_999_999: raise ValueError('QUILOMETRAGEM INVÁLIDA.')
     if combustivel not in COMBUSTIVEL: raise ValueError('NÍVEL DE COMBUSTÍVEL INVÁLIDO.')
-    if set(checklist)!=set(CHECKLIST): raise ValueError('CONFIRA OS ITENS DO CHECKLIST.')
+    if set(checklist)!=set(checklist_veiculo(tipo_veiculo)): raise ValueError('CONFIRA OS ITENS DO CHECKLIST.')
     if any(x not in CONDICOES for x in checklist.values()): raise ValueError('CONDIÇÃO DE ITEM INVÁLIDA.')
     avarias,observacoes=caixa(avarias),caixa(observacoes)
     if len(avarias)>2500 or len(observacoes)>2500: raise ValueError('LIMITE DE 2.500 CARACTERES EM CADA CAMPO DE TEXTO.')
