@@ -13,7 +13,7 @@ import time
 from decimal import Decimal, ROUND_HALF_UP
 from calendar import monthrange
 
-VERSAO_MODULO = "4.0"
+VERSAO_MODULO = "4.3"
 from oleo import TIPOS_VEICULO, STATUS_OLEO, RESPONSAVEIS, situacao_oleo, km_valido
 
 class ErroValidacao(Exception):
@@ -157,6 +157,11 @@ class Database:
           'CREATE INDEX IF NOT EXISTS ix_vistoria_anexos ON vistoria_anexos(vistoria_id)',
           f'''CREATE TABLE IF NOT EXISTS trocas_oleo (id {pk}, moto_id {fk} NOT NULL REFERENCES motos(id), placa_registro TEXT NOT NULL, tipo_registro TEXT NOT NULL, data TEXT NOT NULL, km INTEGER NOT NULL CHECK(km>=0), realizado_por TEXT NOT NULL, observacoes TEXT NOT NULL DEFAULT '', usuario TEXT NOT NULL, criado_em TEXT NOT NULL, UNIQUE(moto_id,data,km))''',
           'CREATE INDEX IF NOT EXISTS ix_trocas_oleo_moto_km ON trocas_oleo(moto_id,km DESC,data DESC,id DESC)',
+          'CREATE TABLE IF NOT EXISTS numeros_contrato (numero BIGINT PRIMARY KEY CHECK(numero>0))',
+          f'''CREATE TABLE IF NOT EXISTS scpc_consultas (id {pk}, cliente_id {fk} NOT NULL REFERENCES clientes(id), cpf TEXT NOT NULL, usuario TEXT NOT NULL, criado_em BIGINT NOT NULL, expira_em BIGINT NOT NULL, concluido_em BIGINT, estado TEXT NOT NULL CHECK(estado IN ('PENDENTE','CONCLUIDA','RECUSADA','INCERTA')), resultado TEXT, mensagem TEXT, CHECK((estado='CONCLUIDA' AND resultado IS NOT NULL) OR (estado<>'CONCLUIDA' AND resultado IS NULL)))''',
+          'CREATE INDEX IF NOT EXISTS ix_scpc_cliente ON scpc_consultas(cliente_id,cpf,criado_em DESC)',
+          'CREATE INDEX IF NOT EXISTS ix_scpc_cpf ON scpc_consultas(cpf,criado_em DESC)',
+          'CREATE INDEX IF NOT EXISTS ix_scpc_expira ON scpc_consultas(expira_em)',
         ]
         with self.con(write=True) as c:
             for sql in schema:
@@ -165,8 +170,8 @@ class Database:
             # registros, usuários, pagamentos ou alterar contratos antigos.
             migrations={
                 'motos': {'tipo_veiculo':"TEXT NOT NULL DEFAULT 'MOTO' CHECK(tipo_veiculo IN ('MOTO','CARRO'))"},
-                'clientes': {'rg':"TEXT NOT NULL DEFAULT ''",'nacionalidade':"TEXT NOT NULL DEFAULT ''",'estado_civil':"TEXT NOT NULL DEFAULT ''",'profissao':"TEXT NOT NULL DEFAULT ''"},
-                'locacoes': {'tipo_contrato':"TEXT NOT NULL DEFAULT 'LEGADO'",'prazo_minimo_fim':"TEXT NOT NULL DEFAULT ''",'valor_residual':'INTEGER NOT NULL DEFAULT 0','contrato_json':"TEXT NOT NULL DEFAULT ''"},
+                'clientes': {'rg':"TEXT NOT NULL DEFAULT ''",'nacionalidade':"TEXT NOT NULL DEFAULT ''",'estado_civil':"TEXT NOT NULL DEFAULT ''",'profissao':"TEXT NOT NULL DEFAULT ''",**{k:"TEXT NOT NULL DEFAULT ''" for k in ('cep','logradouro','numero_endereco','complemento','bairro','cidade','uf')}},
+                'locacoes': {'tipo_contrato':"TEXT NOT NULL DEFAULT 'LEGADO'",'prazo_minimo_fim':"TEXT NOT NULL DEFAULT ''",'valor_residual':'INTEGER NOT NULL DEFAULT 0','contrato_json':"TEXT NOT NULL DEFAULT ''",'numero_contrato':'BIGINT CHECK(numero_contrato>0)'},
             }
             for tabela, colunas in migrations.items():
                 if self.pg:
@@ -177,6 +182,23 @@ class Database:
                     for col, definicao in colunas.items():
                         if col not in existentes:
                             self.q(c,f'ALTER TABLE {tabela} ADD COLUMN {col} {definicao}')
+
+            # V4.2: código de contrato público separado do ID interno.
+            # Preserve exatamente a numeração anterior e seus vínculos.
+            self.q(c,'UPDATE locacoes SET numero_contrato=id WHERE numero_contrato IS NULL')
+            self.q(c,'CREATE UNIQUE INDEX IF NOT EXISTS ux_locacoes_numero_contrato ON locacoes(numero_contrato)')
+            self.q(c,'''INSERT INTO numeros_contrato(numero) SELECT numero_contrato FROM locacoes
+                        WHERE numero_contrato IS NOT NULL ON CONFLICT(numero) DO NOTHING''')
+            if self.pg:
+                self.q(c,'ALTER TABLE locacoes ALTER COLUMN numero_contrato SET NOT NULL')
+            else:
+                self.q(c,'''CREATE TRIGGER IF NOT EXISTS trg_locacao_numero_obrigatorio
+                            BEFORE INSERT ON locacoes WHEN NEW.numero_contrato IS NULL
+                            BEGIN SELECT RAISE(ABORT,'NÚMERO DO CONTRATO OBRIGATÓRIO'); END''')
+                self.q(c,'''CREATE TRIGGER IF NOT EXISTS trg_locacao_numero_imutavel
+                            BEFORE UPDATE OF numero_contrato ON locacoes
+                            WHEN NEW.numero_contrato IS NOT OLD.numero_contrato
+                            BEGIN SELECT RAISE(ABORT,'NÚMERO DO CONTRATO É PERMANENTE'); END''')
 
             # Aproveita as leituras anteriores à V4, sem reduzir o hodômetro.
             self.q(c,'''UPDATE motos SET km=(SELECT MAX(v.km) FROM vistorias v WHERE v.moto_id=motos.id)
@@ -242,6 +264,13 @@ class Database:
 
     def salvar_cliente(self, autor, dados, id_=None):
         d = {k:caixa(dados.get(k)) for k in ('nome','telefone','email','endereco','cnh','observacoes','rg','nacionalidade','estado_civil','profissao')}
+        # Campos novos são opcionais para preservar cadastros legados e outras telas.
+        from integracoes import CAMPOS_ENDERECO, montar_endereco
+        if any(k in dados for k in CAMPOS_ENDERECO):
+            try: endereco=montar_endereco(dados)
+            except ValueError as e: raise ErroValidacao(str(e)) from e
+            d.update({k:endereco[k] for k in CAMPOS_ENDERECO})
+            if endereco['endereco']: d['endereco']=endereco['endereco']
         d['cpf'] = digitos(dados.get('cpf'))
         d['validade_cnh'] = str(dados.get('validade_cnh') or '')
         d['ativo'] = int(dados.get('ativo',1))
@@ -292,6 +321,22 @@ class Database:
     def frota(self):
         return self.read("""SELECT m.*, CASE WHEN m.ativo=0 THEN 'INATIVA' WHEN EXISTS(SELECT 1 FROM locacoes l WHERE l.moto_id=m.id AND l.status='ATIVA') THEN 'ALUGADA' WHEN EXISTS(SELECT 1 FROM manutencoes t WHERE t.moto_id=m.id AND t.status='ABERTA' AND t.bloqueia=1) THEN 'EM MANUTENÇÃO' ELSE 'DISPONÍVEL' END AS situacao FROM motos m ORDER BY m.placa""")
 
+    def _reservar_numero_contrato(self,c):
+        """Reserva número na própria transação da locação. Conflito = nova tentativa."""
+        def tentar(numero):
+            return self.one(c,'''INSERT INTO numeros_contrato(numero) VALUES (?) ON CONFLICT(numero) DO NOTHING RETURNING numero''',(numero,)) is not None
+        minimo,total=100000,900000
+        for _ in range(64):
+            numero=minimo+secrets.randbelow(total)
+            if tentar(numero): return numero
+        # Evita depender de sorte quando a faixa estiver quase preenchida.
+        usados={r['numero'] for r in self.rows(c,'SELECT numero FROM numeros_contrato WHERE numero BETWEEN ? AND ?',(minimo,minimo+total-1))}
+        inicio=secrets.randbelow(total)
+        for i in range(total):
+            numero=minimo+(inicio+i)%total
+            if numero not in usados and tentar(numero): return numero
+        raise ErroValidacao('TODOS OS NÚMEROS DE CONTRATO DE SEIS DÍGITOS ESTÃO OCUPADOS.')
+
     def criar_locacao(self, autor, cliente_id, moto_id, inicio, previsao_fim, modalidade, valor, caucao, vencimento, qtd, km, observacoes, contrato=None):
         if modalidade not in ('DIÁRIA','SEMANAL','MENSAL') or valor<=0 or caucao<0 or (contrato is None and not 1<=qtd<=400):
             raise ErroValidacao('VERIFIQUE MODALIDADE, VALOR, CAUÇÃO E QUANTIDADE DE PARCELAS.')
@@ -324,11 +369,12 @@ class Database:
                 if previsao_fim and data_periodo(vencimento,modalidade,qtd-1)>previsao_fim:
                     raise ErroValidacao('HÁ VENCIMENTOS APÓS A PREVISÃO DE DEVOLUÇÃO. AJUSTE A QUANTIDADE OU A DATA.')
                 vencimentos=[data_periodo(vencimento,modalidade,n) for n in range(qtd)]
-            id_=self.insert(c,'locacoes',dict(cliente_id=cliente_id,moto_id=moto_id,inicio=str(inicio),previsao_fim=str(previsao_fim or ''),modalidade=modalidade,valor=valor,caucao=caucao,vencimento_inicial=str(vencimento),km_saida=km,observacoes=caixa(observacoes),status='ATIVA',**extras))
+            numero_contrato=self._reservar_numero_contrato(c)
+            id_=self.insert(c,'locacoes',dict(numero_contrato=numero_contrato,cliente_id=cliente_id,moto_id=moto_id,inicio=str(inicio),previsao_fim=str(previsao_fim or ''),modalidade=modalidade,valor=valor,caucao=caucao,vencimento_inicial=str(vencimento),km_saida=km,observacoes=caixa(observacoes),status='ATIVA',**extras))
             for n,data_parcela in enumerate(vencimentos):
                 self.insert(c,'parcelas',dict(locacao_id=id_,numero=n+1,vencimento=str(data_parcela),valor=valor))
             self.update(c,'motos',moto_id,dict(km=km))
-            self.audit(c,autor,'NOVA LOCAÇÃO',f'LOCAÇÃO Nº {id_} - {moto["placa"]}')
+            self.audit(c,autor,'NOVA LOCAÇÃO',f'CONTRATO Nº {numero_contrato:06d} - {moto["placa"]}')
             return id_
 
     def locacoes(self):
@@ -346,7 +392,7 @@ class Database:
             final=str(data_periodo(base,l['modalidade'],n+quantidade-1))
             if l['previsao_fim'] and final>l['previsao_fim']:
                 self.update(c,'locacoes',id_,dict(previsao_fim=final))
-            self.audit(c,autor,'PRORROGAR LOCAÇÃO',f'LOCAÇÃO Nº {id_}: +{quantidade} PARCELAS')
+            self.audit(c,autor,'PRORROGAR LOCAÇÃO',f"CONTRATO Nº {l['numero_contrato']:06d}: +{quantidade} PARCELAS")
 
     def encerrar(self,autor,id_,fim,km,cancelar_futuras,confirmar_antecipada=False):
         with self.con(write=True) as c:
@@ -361,7 +407,7 @@ class Database:
                 self.q(c,"""UPDATE parcelas SET cancelada=1 WHERE locacao_id=? AND vencimento>? AND NOT EXISTS(SELECT 1 FROM pagamentos p WHERE p.parcela_id=parcelas.id AND p.estornado=0)""",(id_,str(fim)))
             self.update(c,'locacoes',id_,dict(status='ENCERRADA',fim=str(fim),km_retorno=km))
             self.update(c,'motos',m['id'],dict(km=km))
-            self.audit(c,autor,'ENCERRAR LOCAÇÃO',f'LOCAÇÃO Nº {id_} - DEVOLUÇÃO {br(fim)}')
+            self.audit(c,autor,'ENCERRAR LOCAÇÃO',f"CONTRATO Nº {l['numero_contrato']:06d} - DEVOLUÇÃO {br(fim)}")
 
     def cancelar_locacao(self,autor,id_):
         with self.con(write=True) as c:
@@ -372,11 +418,11 @@ class Database:
                 raise ErroValidacao('EXISTEM PAGAMENTOS ATIVOS. ESTORNE-OS ANTES DO CANCELAMENTO.')
             self.q(c,'UPDATE parcelas SET cancelada=1 WHERE locacao_id=?',(id_,))
             self.update(c,'locacoes',id_,dict(status='CANCELADA',fim=str(hoje())))
-            self.audit(c,autor,'CANCELAR LOCAÇÃO',f'LOCAÇÃO Nº {id_}')
+            self.audit(c,autor,'CANCELAR LOCAÇÃO',f"CONTRATO Nº {l['numero_contrato']:06d}")
 
     def parcelas(self):
         data=str(hoje())
-        rs=self.read('''SELECT p.*, l.status AS locacao_status,c.nome AS cliente,c.cpf,m.placa,COALESCE((SELECT SUM(g.valor) FROM pagamentos g WHERE g.parcela_id=p.id AND g.estornado=0),0) AS recebido FROM parcelas p JOIN locacoes l ON l.id=p.locacao_id JOIN clientes c ON c.id=l.cliente_id JOIN motos m ON m.id=l.moto_id ORDER BY p.vencimento,p.id''')
+        rs=self.read('''SELECT p.*, l.numero_contrato, l.status AS locacao_status,c.nome AS cliente,c.cpf,m.placa,COALESCE((SELECT SUM(g.valor) FROM pagamentos g WHERE g.parcela_id=p.id AND g.estornado=0),0) AS recebido FROM parcelas p JOIN locacoes l ON l.id=p.locacao_id JOIN clientes c ON c.id=l.cliente_id JOIN motos m ON m.id=l.moto_id ORDER BY p.vencimento,p.id''')
         for p in rs:
             p['saldo']=0 if p['cancelada'] else max(0,p['valor']-p['recebido'])
             p['situacao']='CANCELADA' if p['cancelada'] else ('PAGA' if p['saldo']==0 else ('VENCIDA' if p['vencimento']<data else ('PARCIAL' if p['recebido'] else 'A VENCER')))
@@ -397,7 +443,7 @@ class Database:
             return id_
 
     def pagamentos(self):
-        return self.read('''SELECT g.*,p.numero,p.locacao_id,c.nome AS cliente,c.cpf,m.placa FROM pagamentos g JOIN parcelas p ON p.id=g.parcela_id JOIN locacoes l ON l.id=p.locacao_id JOIN clientes c ON c.id=l.cliente_id JOIN motos m ON m.id=l.moto_id ORDER BY g.data DESC,g.id DESC''')
+        return self.read('''SELECT g.*,p.numero,p.locacao_id,l.numero_contrato,c.nome AS cliente,c.cpf,m.placa FROM pagamentos g JOIN parcelas p ON p.id=g.parcela_id JOIN locacoes l ON l.id=p.locacao_id JOIN clientes c ON c.id=l.cliente_id JOIN motos m ON m.id=l.moto_id ORDER BY g.data DESC,g.id DESC''')
 
     def estornar(self,autor,id_):
         with self.con(write=True) as c:
@@ -454,12 +500,12 @@ class Database:
             self.audit(c,autor,'ATUALIZAR MULTA',f'MULTA Nº {id_}')
 
     def multas(self):
-        return self.read('''SELECT x.*,m.placa,c.nome AS cliente FROM multas x JOIN motos m ON m.id=x.moto_id LEFT JOIN locacoes l ON l.id=x.locacao_id LEFT JOIN clientes c ON c.id=l.cliente_id ORDER BY x.id DESC''')
+        return self.read('''SELECT x.*,m.placa,l.numero_contrato,c.nome AS cliente FROM multas x JOIN motos m ON m.id=x.moto_id LEFT JOIN locacoes l ON l.id=x.locacao_id LEFT JOIN clientes c ON c.id=l.cliente_id ORDER BY x.id DESC''')
 
     # V3: vistorias e anexos. As mídias são gravadas na mesma transação, em
     # BYTEA (PostgreSQL) / BLOB (SQLite). Nenhuma pasta local é usada no deploy.
     def contratos_para_vistoria(self, moto_id):
-        return self.read('''SELECT l.id,l.status,l.inicio,l.fim,c.nome AS cliente FROM locacoes l JOIN clientes c ON c.id=l.cliente_id WHERE l.moto_id=? AND l.status<>'CANCELADA' ORDER BY CASE WHEN l.status='ATIVA' THEN 0 ELSE 1 END,l.id DESC''',(moto_id,))
+        return self.read('''SELECT l.id,l.numero_contrato,l.status,l.inicio,l.fim,c.nome AS cliente FROM locacoes l JOIN clientes c ON c.id=l.cliente_id WHERE l.moto_id=? AND l.status<>'CANCELADA' ORDER BY CASE WHEN l.status='ATIVA' THEN 0 ELSE 1 END,l.id DESC''',(moto_id,))
 
     def _gravar_anexos_vistoria(self,c,autor,vistoria_id,anexos):
         criado_em=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
@@ -504,7 +550,7 @@ class Database:
         if inicio: filtros.append('v.data>=?'); args.append(str(inicio))
         if fim: filtros.append('v.data<=?'); args.append(str(fim))
         cond=' WHERE '+' AND '.join(filtros) if filtros else ''
-        return self.read('''SELECT v.*,m.placa AS placa_atual,COALESCE((SELECT COUNT(*) FROM vistoria_anexos a WHERE a.vistoria_id=v.id),0) AS quantidade_anexos,COALESCE((SELECT SUM(a.tamanho) FROM vistoria_anexos a WHERE a.vistoria_id=v.id),0) AS tamanho_anexos FROM vistorias v JOIN motos m ON m.id=v.moto_id'''+cond+' ORDER BY v.data DESC,v.hora DESC,v.id DESC',tuple(args))
+        return self.read('''SELECT v.*,l.numero_contrato,m.placa AS placa_atual,COALESCE((SELECT COUNT(*) FROM vistoria_anexos a WHERE a.vistoria_id=v.id),0) AS quantidade_anexos,COALESCE((SELECT SUM(a.tamanho) FROM vistoria_anexos a WHERE a.vistoria_id=v.id),0) AS tamanho_anexos FROM vistorias v JOIN motos m ON m.id=v.moto_id LEFT JOIN locacoes l ON l.id=v.locacao_id'''+cond+' ORDER BY v.data DESC,v.hora DESC,v.id DESC',tuple(args))
 
     def anexos_vistoria(self,vistoria_id):
         # Nunca inclui os binários na consulta da listagem.
@@ -595,3 +641,70 @@ class Database:
             p=placa_normalizada(placa); cond=' WHERE (m.placa=? OR t.placa_registro=?)'; args=(p,p)
         return self.read("""SELECT t.*,m.placa AS placa_atual,m.marca,m.modelo
                     FROM trocas_oleo t JOIN motos m ON m.id=t.moto_id"""+cond+' ORDER BY t.data DESC,t.km DESC,t.id DESC',args)
+
+    # SCPC: autorização revalidada no banco e reserva transacional antes da API.
+    def _admin_scpc(self,c,autor):
+        if not self.one(c,"SELECT id FROM usuarios WHERE usuario=? AND perfil='ADMINISTRADOR' AND ativo=1",(autor,)):
+            raise ErroValidacao('CONSULTA SCPC DISPONÍVEL APENAS PARA ADMINISTRADORES.')
+
+    def _cpf_scpc(self,c,cliente_id,cpf):
+        from integracoes import validar_cpf
+        try: cpf=validar_cpf(cpf)
+        except ValueError as e: raise ErroValidacao(str(e)) from e
+        cliente=self.lock(c,'clientes',cliente_id)
+        if not cliente or cliente['cpf']!=cpf:
+            raise ErroValidacao('CPF NÃO CONFERE COM O CADASTRO ATUAL.')
+        return cliente
+
+    def _limpar_scpc(self,c,dias,agora):
+        self.q(c,'DELETE FROM scpc_consultas WHERE expira_em<=? OR criado_em<=?',(agora,agora-dias*86400))
+
+    def limpar_scpc_expirado(self,autor,dias):
+        from integracoes import prazo_retencao
+        dias=prazo_retencao(dias)
+        with self.con(write=True) as c:
+            self._admin_scpc(c,autor)
+            self._limpar_scpc(c,dias,int(time.time()))
+
+    def reservar_scpc(self,autor,cliente_id,cpf,dias):
+        from integracoes import prazo_retencao
+        dias=prazo_retencao(dias); agora=int(time.time())
+        with self.con(write=True) as c:
+            self._admin_scpc(c,autor)
+            cliente=self._cpf_scpc(c,cliente_id,cpf); cpf=cliente['cpf']
+            if not cliente['ativo']: raise ErroValidacao('LOCATÁRIO INATIVO.')
+            self._limpar_scpc(c,dias,agora)
+            if self.one(c,'SELECT id FROM scpc_consultas WHERE cpf=? AND criado_em>?',(cpf,agora-3600)):
+                raise ErroValidacao('JÁ EXISTE CONSULTA OU TENTATIVA PARA ESTE CPF NOS ÚLTIMOS 60 MINUTOS. CONSULTE O HISTÓRICO E O PAINEL GETBYTE ANTES DE REPETIR.')
+            id_=self.insert(c,'scpc_consultas',dict(cliente_id=cliente_id,cpf=cpf,usuario=autor,criado_em=agora,expira_em=agora+dias*86400,estado='PENDENTE'))
+            self.audit(c,autor,'SOLICITAR SCPC',f'CONSULTA Nº {id_} - LOCATÁRIO Nº {cliente_id}')
+            return id_
+
+    def finalizar_scpc(self,autor,id_,estado,resultado=None,mensagem=None):
+        if estado not in ('CONCLUIDA','RECUSADA','INCERTA') or (estado=='CONCLUIDA')!=(resultado is not None):
+            raise ErroValidacao('ESTADO SCPC INVÁLIDO.')
+        with self.con(write=True) as c:
+            self._admin_scpc(c,autor)
+            r=self.lock(c,'scpc_consultas',id_)
+            if not r or r['usuario']!=autor or r['estado']!='PENDENTE': raise ErroValidacao('CONSULTA SCPC NÃO PENDENTE.')
+            self.update(c,'scpc_consultas',id_,dict(estado=estado,resultado=json.dumps(resultado,ensure_ascii=False) if resultado is not None else None,mensagem=str(mensagem or '')[:500],concluido_em=int(time.time())))
+            self.audit(c,autor,'FINALIZAR SCPC',f'CONSULTA Nº {id_} - {estado}')
+
+    def historico_scpc(self,autor,cliente_id,cpf,dias=90):
+        from integracoes import prazo_retencao
+        dias=prazo_retencao(dias); agora=int(time.time())
+        with self.con(write=True) as c:
+            self._admin_scpc(c,autor)
+            cliente=self._cpf_scpc(c,cliente_id,cpf)
+            self._limpar_scpc(c,dias,agora)
+            return self.rows(c,'SELECT * FROM scpc_consultas WHERE cliente_id=? AND cpf=? ORDER BY criado_em DESC,id DESC',(cliente_id,cliente['cpf']))
+
+    def excluir_scpc(self,autor,id_,cliente_id,cpf):
+        with self.con(write=True) as c:
+            self._admin_scpc(c,autor)
+            cliente=self._cpf_scpc(c,cliente_id,cpf)
+            r=self.lock(c,'scpc_consultas',id_)
+            if not r or r['cliente_id']!=cliente_id or r['cpf']!=cliente['cpf']: raise ErroValidacao('CONSULTA NÃO ENCONTRADA.')
+            if r['criado_em']>int(time.time())-3600: raise ErroValidacao('AGUARDE 60 MINUTOS ANTES DE EXCLUIR A CONSULTA.')
+            self.q(c,'DELETE FROM scpc_consultas WHERE id=?',(id_,))
+            self.audit(c,autor,'EXCLUIR SCPC',f'CONSULTA Nº {id_}')

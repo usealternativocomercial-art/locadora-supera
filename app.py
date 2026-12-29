@@ -22,15 +22,16 @@ def mostrar_logo(posicao='modulo'):
             st.markdown('**SUPERA RENT** — LOCAÇÃO DE VEÍCULOS')
 
 
-if getattr(banco_modulo,'VERSAO_MODULO',None)!='4.0':
+if getattr(banco_modulo,'VERSAO_MODULO',None)!='4.3':
     mostrar_logo('login')
-    st.error('VERSÃO DO BANCO INCOMPATÍVEL. CONFIRA O db.py DA V4 NO GITHUB E USE MANAGE APP → REBOOT APP.')
+    st.error('VERSÃO DO BANCO INCOMPATÍVEL. CONFIRA O db.py DA V4.3 NO GITHUB E USE MANAGE APP → REBOOT APP.')
     st.stop()
 try:
+    from integracoes import CAMPOS_ENDERECO, UF_BR, validar_cpf, validar_cep, buscar_cep, consultar_nome, executar_scpc, prazo_retencao, montar_endereco
     from oleo import TIPOS_VEICULO, STATUS_OLEO, REGRAS_OLEO, RESPONSAVEIS, MAX_KM
     from vistorias import TIPOS_VISTORIA, checklist_veiculo, CONDICOES, COMBUSTIVEL, FOTO_EXT, VIDEO_EXT, MB, MAX_FOTO, MAX_VIDEO, MAX_TOTAL, MAX_ARQUIVOS, agora_local, tamanho_mb, uploads_para_anexos
 except ImportError:
-    st.error('ARQUIVOS oleo.py E vistorias.py DA V4 NÃO ENCONTRADO OU DESATUALIZADO. CONFIRA O GITHUB E REINICIE O APP.')
+    st.error('ARQUIVOS integracoes.py, oleo.py E vistorias.py DA V4.3 NÃO ENCONTRADO OU DESATUALIZADO. CONFIRA O GITHUB E REINICIE O APP.')
     st.stop()
 
 def config(k, default=''):
@@ -72,7 +73,7 @@ def conectar(url, versao):
     return obj
 
 try:
-    db=conectar(URL, "4.0")
+    db=conectar(URL, "4.3")
     if not db.possui_usuarios():
         u,p=config('ADMIN_USER'),config('ADMIN_PASSWORD')
         if not u or not p:
@@ -167,15 +168,15 @@ def clientes_tab(rows):
 
 
 def locacoes_tab(rows):
-    return [{'CONTRATO':f"#{r['id']:06d}",'TIPO':r.get('tipo_contrato','LEGADO'),'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'INÍCIO':br(r['inicio']),'PRAZO MÍNIMO ATÉ':br(r.get('prazo_minimo_fim')),'PREV. DEVOLUÇÃO':br(r['previsao_fim']),'DEVOLUÇÃO':br(r['fim']),'VALOR / SEMANA':moeda(r['valor']),'SITUAÇÃO':r['status']} for r in rows]
+    return [{'CONTRATO':f"#{r['numero_contrato']:06d}",'TIPO':r.get('tipo_contrato','LEGADO'),'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'INÍCIO':br(r['inicio']),'PRAZO MÍNIMO ATÉ':br(r.get('prazo_minimo_fim')),'PREV. DEVOLUÇÃO':br(r['previsao_fim']),'DEVOLUÇÃO':br(r['fim']),'VALOR / SEMANA':moeda(r['valor']),'SITUAÇÃO':r['status']} for r in rows]
 
 
 def parcelas_tab(rows):
-    return [{'CONTRATO':f"#{r['locacao_id']:06d}",'PARCELA':r['numero'],'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'VENCIMENTO':br(r['vencimento']),'VALOR':moeda(r['valor']),'RECEBIDO':moeda(r['recebido']),'SALDO':moeda(r['saldo']),'SITUAÇÃO':r['situacao']} for r in rows]
+    return [{'CONTRATO':f"#{r['numero_contrato']:06d}",'PARCELA':r['numero'],'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'VENCIMENTO':br(r['vencimento']),'VALOR':moeda(r['valor']),'RECEBIDO':moeda(r['recebido']),'SALDO':moeda(r['saldo']),'SITUAÇÃO':r['situacao']} for r in rows]
 
 
 def pag_tab(rows):
-    return [{'COMPROVANTE':r['id'],'CONTRATO':f"#{r['locacao_id']:06d}",'PARCELA':r['numero'],'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'DATA':br(r['data']),'VALOR':moeda(r['valor']),'FORMA':r['forma'],'SITUAÇÃO':'ESTORNADO' if r['estornado'] else 'RECEBIDO'} for r in rows]
+    return [{'COMPROVANTE':r['id'],'CONTRATO':f"#{r['numero_contrato']:06d}",'PARCELA':r['numero'],'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'DATA':br(r['data']),'VALOR':moeda(r['valor']),'FORMA':r['forma'],'SITUAÇÃO':'ESTORNADO' if r['estornado'] else 'RECEBIDO'} for r in rows]
 
 
 def manut_tab(rows):
@@ -183,14 +184,14 @@ def manut_tab(rows):
 
 
 def multa_tab(rows):
-    return [{'MULTA':r['id'],'PLACA':r['placa'],'LOCATÁRIO':r['cliente'] or 'NÃO VINCULADO','INFRAÇÃO':br(r['data_infracao']),'VENCIMENTO':br(r['vencimento']),'DESCRIÇÃO':r['descricao'],'VALOR':moeda(r['valor']),'PAGO':moeda(r['valor_pago']),'REEMBOLSO':moeda(r['reembolso']),'SITUAÇÃO':'QUITADA' if r['valor_pago']>=r['valor'] else 'PENDENTE'} for r in rows]
+    return [{'MULTA':r['id'],'PLACA':r['placa'],'LOCATÁRIO':r['cliente'] or 'NÃO VINCULADO','CONTRATO':f"#{r['numero_contrato']:06d}" if r['numero_contrato'] is not None else '—','INFRAÇÃO':br(r['data_infracao']),'VENCIMENTO':br(r['vencimento']),'DESCRIÇÃO':r['descricao'],'VALOR':moeda(r['valor']),'PAGO':moeda(r['valor_pago']),'REEMBOLSO':moeda(r['reembolso']),'SITUAÇÃO':'QUITADA' if r['valor_pago']>=r['valor'] else 'PENDENTE'} for r in rows]
 
 
 def busca(rows, termo, campos):
     termo=caixa(termo)
     if not termo: return rows
     compacto=placa_normalizada(termo)
-    return [r for r in rows if any(termo in caixa(r.get(k)) or (k in ('placa','cpf') and compacto and compacto in placa_normalizada(r.get(k))) for k in campos)]
+    return [r for r in rows if any(termo in caixa(r.get(k)) or (k=='numero_contrato' and r.get(k) is not None and termo.lstrip('#') in f'{r[k]:06d}') or (k in ('placa','cpf') and compacto and compacto in placa_normalizada(r.get(k))) for k in campos)]
 
 
 def header(titulo, subtitulo):
@@ -273,18 +274,145 @@ def frota_page():
         else: st.info('CADASTRE UM VEÍCULO PARA COMEÇAR.')
 
 
+def chave_getbyte():
+    return str(config('GETBYTE_API_KEY') or '').strip()
+
+
+def _limpar_nome_cpf(prefix):
+    ss=st.session_state
+    ss.pop(prefix+'_cpf_status',None)
+    ss[prefix+'_cpf_confirmacao']=False
+    antigo=ss.get(prefix+'_cpf_result',{})
+    try: cpf=validar_cpf(ss.get(prefix+'_cpf'))
+    except ValueError: cpf=None
+    if antigo and cpf!=antigo.get('cpf') and ss.get(prefix+'_nome')==antigo.get('nome'):
+        ss[prefix+'_nome']=''
+
+
+def _consultar_nome_cliente(prefix):
+    ss=st.session_state
+    try:
+        cpf=validar_cpf(ss.get(prefix+'_cpf'))
+        if not ss.get(prefix+'_cpf_confirmacao'):
+            raise ValueError('CONFIRME A AUTORIZAÇÃO E O CUSTO DA CONSULTA CADASTRAL.')
+        anterior=ss.get(prefix+'_cpf_result',{})
+        if anterior.get('cpf')==cpf:
+            nome=anterior['nome']
+            msg='NOME PREENCHIDO COM O RESULTADO DESTE CADASTRO. SEM NOVA CONSULTA.'
+        else:
+            tent=ss.get(prefix+'_cpf_tentativa',{})
+            if tent.get('cpf')==cpf and time.time()-tent.get('hora',0)<3600:
+                raise ValueError('JÁ HOUVE UMA TENTATIVA NESTE CADASTRO. CONFIRA O PAINEL GETBYTE ANTES DE TENTAR NOVAMENTE OU PREENCHA MANUALMENTE.')
+            if not chave_getbyte(): raise ValueError('CHAVE GETBYTE NÃO CONFIGURADA.')
+            ss[prefix+'_cpf_tentativa']={'cpf':cpf,'hora':time.time()}
+            with st.spinner('CONSULTANDO CPF...'):
+                nome=consultar_nome(cpf,chave_getbyte())
+            ss[prefix+'_cpf_result']={'cpf':cpf,'nome':nome}
+            msg='NOME LOCALIZADO. CONFIRA OS DADOS ANTES DE SALVAR.'
+        ss[prefix+'_nome']=nome
+        ss[prefix+'_cpf_status']=('success',msg)
+    except ValueError as e:
+        ss[prefix+'_cpf_status']=('warning',str(e))
+    finally:
+        ss[prefix+'_cpf_confirmacao']=False
+
+
+def _consultar_cep_cliente(prefix):
+    ss=st.session_state
+    raw=ss.get(prefix+'_cep','')
+    antigo=ss.get(prefix+'_cep_result',{})
+    try:
+        cep=validar_cep(raw)
+        # Remove dados preenchidos automaticamente de CEP anterior, preserva edições manuais.
+        if antigo.get('cep')!=cep:
+            for k,v in antigo.get('campos',{}).items():
+                if ss.get(prefix+'_'+k)==v: ss[prefix+'_'+k]=''
+        if not cep:
+            ss.pop(prefix+'_cep_status',None); return
+        ss[prefix+'_cep']=cep[:5]+'-'+cep[5:]
+        if antigo.get('cep')==cep:
+            result=antigo['campos']
+        else:
+            with st.spinner('CONSULTANDO CEP...'):
+                result=buscar_cep(cep)
+        for k,v in result.items():
+            if v: ss[prefix+'_'+k]=v
+        ss[prefix+'_cep_result']={'cep':cep,'campos':result}
+        ss[prefix+'_cep_status']=('success','CEP LOCALIZADO. COMPLETE O NÚMERO E O COMPLEMENTO.')
+    except ValueError as e:
+        ss[prefix+'_cep_status']=('warning',str(e))
+
+
+def _abrir_scpc(cliente_id):
+    st.session_state.scpc_prefill=cliente_id
+    st.session_state.pagina='CONSULTA SCPC'
+
+
 def form_cliente(r=None):
     r=r or {}
-    with st.form('cliente_'+str(r.get('id','novo')),clear_on_submit=not r):
-        a,b=st.columns([2,1]); nome=a.text_input('NOME COMPLETO / RAZÃO SOCIAL *',r.get('nome','')); cpf=b.text_input('CPF/CNPJ *',r.get('cpf',''))
-        a,b=st.columns(2); tel=a.text_input('TELEFONE *',r.get('telefone','')); email=b.text_input('E-MAIL',r.get('email',''))
-        end=st.text_input('ENDEREÇO COMPLETO',r.get('endereco',''),placeholder='RUA, NÚMERO, BAIRRO, CIDADE/UF E CEP')
-        a,b,c,d=st.columns(4); rg=a.text_input('RG',r.get('rg','')); nacionalidade=b.text_input('NACIONALIDADE',r.get('nacionalidade','')); estado_civil=c.text_input('ESTADO CIVIL',r.get('estado_civil','')); profissao=d.text_input('PROFISSÃO',r.get('profissao',''))
-        a,b=st.columns(2); cnh=a.text_input('NÚMERO DA CNH',r.get('cnh','')); validade=b.date_input('VALIDADE DA CNH',value=datas(r.get('validade_cnh')),min_value=dt.date(1900,1,1),max_value=dt.date(2100,12,31),format='DD/MM/YYYY')
-        obs=st.text_area('OBSERVAÇÕES',r.get('observacoes',''))
-        ativo=st.checkbox('LOCATÁRIO ATIVO',value=bool(r.get('ativo',1)))
-        salvar=st.form_submit_button('SALVAR LOCATÁRIO',type='primary',width='stretch')
-    if salvar: op(lambda:db.salvar_cliente(AUTOR,dict(nome=nome,cpf=cpf,telefone=tel,email=email,endereco=end,cnh=cnh,validade_cnh=validade,observacoes=obs,ativo=ativo,rg=rg,nacionalidade=nacionalidade,estado_civil=estado_civil,profissao=profissao),r.get('id')))
+    ss=st.session_state; base='cliente_'+str(r.get('id','novo'))
+    prefix=base+'_'+str(ss.get(base+'_revision',0))
+    campos=('nome','cpf','telefone','email','endereco','rg','nacionalidade','estado_civil','profissao','cnh','observacoes',*CAMPOS_ENDERECO)
+    for k in campos: ss.setdefault(prefix+'_'+k,str(r.get(k) or ''))
+    ss.setdefault(prefix+'_modo','ENDEREÇO COMPLETO (MANUAL)' if r.get('endereco') and not any(r.get(k) for k in CAMPOS_ENDERECO) else 'CEP / CAMPOS DE ENDEREÇO')
+    with st.container(border=True):
+        st.subheader('DADOS DO LOCATÁRIO')
+        a,b=st.columns([2,1],vertical_alignment='bottom')
+        cpf=a.text_input('CPF/CNPJ *',key=prefix+'_cpf',on_change=_limpar_nome_cpf,args=(prefix,))
+        b.button('CONSULTAR CPF',key=prefix+'_cpf_btn',on_click=_consultar_nome_cliente,args=(prefix,),disabled=not bool(chave_getbyte()),width='stretch')
+        if chave_getbyte():
+            st.checkbox('CONFIRMO QUE POSSO REALIZAR A CONSULTA CADASTRAL E ACEITO A COBRANÇA DA GETBYTE.',key=prefix+'_cpf_confirmacao')
+            st.caption('A CONSULTA DE NOME É SOMENTE PARA CPF. NÃO É REALIZADA AO DIGITAR; CLIQUE EM CONSULTAR CPF.')
+        else: st.caption('CONSULTA CPF NÃO CONFIGURADA. PREENCHA O NOME MANUALMENTE.')
+        if notice:=ss.get(prefix+'_cpf_status'): getattr(st,notice[0])(notice[1])
+        nome=st.text_input('NOME COMPLETO / RAZÃO SOCIAL *',key=prefix+'_nome')
+        a,b=st.columns(2); tel=a.text_input('TELEFONE *',key=prefix+'_telefone'); email=b.text_input('E-MAIL',key=prefix+'_email')
+        st.subheader('ENDEREÇO')
+        modo=st.radio('FORMA DE PREENCHIMENTO',['CEP / CAMPOS DE ENDEREÇO','ENDEREÇO COMPLETO (MANUAL)'],horizontal=True,key=prefix+'_modo')
+        campos_end={k:'' for k in CAMPOS_ENDERECO}
+        end=''
+        if modo=='CEP / CAMPOS DE ENDEREÇO':
+            a,b=st.columns([2,1],vertical_alignment='bottom')
+            campos_end['cep']=a.text_input('CEP',key=prefix+'_cep',placeholder='00000-000',on_change=_consultar_cep_cliente,args=(prefix,))
+            b.button('BUSCAR CEP',key=prefix+'_cep_btn',on_click=_consultar_cep_cliente,args=(prefix,),width='stretch')
+            if notice:=ss.get(prefix+'_cep_status'): getattr(st,notice[0])(notice[1])
+            a,b=st.columns([3,1])
+            campos_end['logradouro']=a.text_input('LOGRADOURO',key=prefix+'_logradouro')
+            campos_end['numero_endereco']=b.text_input('NÚMERO',key=prefix+'_numero_endereco')
+            a,b=st.columns(2)
+            campos_end['complemento']=a.text_input('COMPLEMENTO',key=prefix+'_complemento')
+            campos_end['bairro']=b.text_input('BAIRRO',key=prefix+'_bairro')
+            a,b=st.columns([3,1])
+            campos_end['cidade']=a.text_input('CIDADE',key=prefix+'_cidade')
+            campos_end['uf']=b.selectbox('UF',['',*UF_BR],key=prefix+'_uf')
+            if r.get('endereco') and not any(r.get(k) for k in CAMPOS_ENDERECO):
+                st.caption('ENDEREÇO ANTERIOR: '+r['endereco'])
+        else:
+            end=st.text_input('ENDEREÇO COMPLETO',key=prefix+'_endereco',placeholder='RUA, NÚMERO, BAIRRO, CIDADE/UF E CEP')
+        st.subheader('DOCUMENTAÇÃO')
+        a,b,c,d=st.columns(4); rg=a.text_input('RG',key=prefix+'_rg'); nacionalidade=b.text_input('NACIONALIDADE',key=prefix+'_nacionalidade'); estado_civil=c.text_input('ESTADO CIVIL',key=prefix+'_estado_civil'); profissao=d.text_input('PROFISSÃO',key=prefix+'_profissao')
+        a,b=st.columns(2); cnh=a.text_input('NÚMERO DA CNH',key=prefix+'_cnh'); validade=b.date_input('VALIDADE DA CNH',key=prefix+'_validade',value=datas(r.get('validade_cnh')),min_value=dt.date(1900,1,1),max_value=dt.date(2100,12,31),format='DD/MM/YYYY')
+        obs=st.text_area('OBSERVAÇÕES',key=prefix+'_observacoes')
+        ativo=st.checkbox('LOCATÁRIO ATIVO',key=prefix+'_ativo',value=bool(r.get('ativo',1)))
+        a,b=st.columns(2)
+        salvar=a.button('SALVAR LOCATÁRIO',key=prefix+'_salvar',type='primary',width='stretch')
+        salvar_scpc=b.button('SALVAR E CONSULTAR SCPC',key=prefix+'_salvar_scpc',width='stretch') if ADMIN else False
+        if ADMIN and r.get('id'):
+            if st.button('CONSULTA SCPC DO LOCATÁRIO CADASTRADO',key=prefix+'_scpc'):
+                _abrir_scpc(r['id']); st.rerun()
+        if salvar or salvar_scpc:
+            def gravar():
+                if salvar_scpc:
+                    try: validar_cpf(cpf)
+                    except ValueError as e: raise ErroValidacao(str(e)) from e
+                if modo=='CEP / CAMPOS DE ENDEREÇO' and r.get('endereco') and not any(campos_end.values()):
+                    raise ErroValidacao('PREENCHA OS CAMPOS DE ENDEREÇO OU MANTENHA O ENDEREÇO MANUAL ANTERIOR.')
+                id_=db.salvar_cliente(AUTOR,dict(nome=nome,cpf=cpf,telefone=tel,email=email,endereco=end,cnh=cnh,validade_cnh=validade,observacoes=obs,ativo=ativo,rg=rg,nacionalidade=nacionalidade,estado_civil=estado_civil,profissao=profissao,**campos_end),r.get('id'))
+                for k in list(ss.keys()):
+                    if k.startswith(prefix+'_'): ss.pop(k,None)
+                ss[base+'_revision']=ss.get(base+'_revision',0)+1
+                if salvar_scpc: _abrir_scpc(id_)
+            op(gravar,'LOCATÁRIO SALVO COM SUCESSO.')
 
 
 def clientes_page():
@@ -300,7 +428,112 @@ def clientes_page():
         else: st.info('CADASTRE UM LOCATÁRIO PARA COMEÇAR.')
 
 
-def locacao_desc(r): return f"#{r['id']:06d} — {r['cliente']} — {r['placa']} ({r['status']})"
+def _scpc_data(timestamp):
+    from zoneinfo import ZoneInfo
+    return dt.datetime.fromtimestamp(int(timestamp),ZoneInfo('America/Sao_Paulo')).strftime('%d/%m/%Y %H:%M')
+
+
+def _scpc_valor(v):
+    if v is None: return 'NÃO INFORMADO'
+    try: return moeda(centavos(v))
+    except (ValueError,TypeError,ArithmeticError): return 'NÃO INFORMADO'
+
+
+def _scpc_resultado(r,cli):
+    res=json.loads(r['resultado'])
+    label={'consta':'COM RESTRIÇÕES NO SCPC','nada_consta':'NADA CONSTA NO SCPC','nao_informado':'SCPC NÃO INFORMADO'}.get(res.get('situacao'),'SCPC NÃO INFORMADO')
+    if res.get('situacao')=='nada_consta': st.success(label)
+    else: st.warning(label if res.get('situacao')=='consta' else 'SCPC NÃO INFORMADO — NÃO INTERPRETE COMO AUSÊNCIA DE RESTRIÇÕES.')
+    qtd=res.get('ocorrencias_total')
+    a,b=st.columns(2)
+    a.metric('OCORRÊNCIAS INFORMADAS',str(qtd) if qtd is not None else 'NÃO INFORMADO')
+    b.metric('VALOR INFORMADO',_scpc_valor(res.get('valor_total')))
+    detalhes=[]
+    for x in res.get('ocorrencias',[]):
+        detalhes.append({'CREDOR':x.get('credor') or 'NÃO INFORMADO','CONTRATO':x.get('contrato') or 'NÃO INFORMADO','TIPO':x.get('tipo') or 'NÃO INFORMADO','VALOR':_scpc_valor(x.get('valor')),'OCORRÊNCIA':x.get('data_ocorrencia') or x.get('data') or 'NÃO INFORMADO','VENCIMENTO':x.get('data_vencimento') or 'NÃO INFORMADO','INCLUSÃO':x.get('data_inclusao') or x.get('data_disponibilizacao') or 'NÃO INFORMADO','LOCAL':' / '.join(y for y in (x.get('cidade'),x.get('uf')) if y) or 'NÃO INFORMADO'})
+    if detalhes: tabela(detalhes)
+    else: st.caption('A API NÃO FORNECEU DETALHES INDIVIDUAIS NESTA RESPOSTA.')
+    st.caption('RESULTADO HISTÓRICO DO BOA VISTA NA DATA DA CONSULTA. NÃO INCLUI SERASA, SCORE OU OUTRAS BASES.')
+    resumo=[f"LOCATÁRIO: {cli['nome']} | CPF: {r['cpf']}",f"CONSULTA: {_scpc_data(r['criado_em'])} | GETBYTE / BOA VISTA",label,f"OCORRÊNCIAS: {qtd if qtd is not None else 'NÃO INFORMADO'} | VALOR: {_scpc_valor(res.get('valor_total'))}"]
+    rows=detalhes or [{'SITUAÇÃO':label}]
+    pdf=pdf_tabela(EMPRESA,'CONSULTA SCPC — CONFIDENCIAL',list(rows[0]),rows,resumo=resumo,nota='USO RESTRITO À FINALIDADE AUTORIZADA. RESULTADO HISTÓRICO, NÃO É CERTIDÃO ATUAL. NÃO ABRANGE OUTROS BIRÔS.')
+    st.download_button('BAIXAR PDF SCPC',pdf,file_name=f"scpc_{r['id']:06d}.pdf",mime='application/pdf',key='scpc_pdf_'+str(r['id']),on_click='ignore',width='stretch')
+
+
+def scpc_page():
+    if not ADMIN: st.error('ACESSO RESTRITO A ADMINISTRADORES.'); return
+    header('CONSULTA SCPC','GETBYTE / BOA VISTA — CONSULTAS E HISTÓRICO CONFIDENCIAL.')
+    try:
+        dias=prazo_retencao(config('SCPC_RETENTION_DAYS','90'))
+        db.limpar_scpc_expirado(AUTOR,dias)
+    except (ValueError,ErroValidacao) as e: st.error(str(e)); return
+    except Exception: st.error('NÃO FOI POSSÍVEL PREPARAR O HISTÓRICO DE CONSULTAS.'); return
+    st.caption(f'RETENÇÃO: {dias} DIAS. CONSULTE SOMENTE QUANDO AUTORIZADO PARA A FINALIDADE DA LOCAÇÃO.')
+    rows=db.read('SELECT id,nome,cpf,ativo FROM clientes ORDER BY nome')
+    prefill=st.session_state.pop('scpc_prefill',None)
+    if prefill is not None:
+        st.session_state.scpc_busca=''
+        st.session_state.scpc_cliente=prefill
+    termo=st.text_input('LOCALIZAR LOCATÁRIO POR NOME OU CPF',key='scpc_busca')
+    clientes=busca(rows,termo,['nome','cpf']); mapa={r['id']:r for r in clientes}
+    if not clientes: st.info('NENHUM LOCATÁRIO LOCALIZADO.'); return
+    if st.session_state.get('scpc_cliente') not in mapa: st.session_state.scpc_cliente=None
+    cid=st.selectbox('SELECIONE O LOCATÁRIO',list(mapa),index=None,format_func=lambda x:f"{mapa[x]['nome']} — {mapa[x]['cpf']}",key='scpc_cliente')
+    if cid not in mapa: return
+    cli=mapa[cid]
+    try: cpf=validar_cpf(cli['cpf'])
+    except ValueError: st.info('A CONSULTA SCPC ESTÁ DISPONÍVEL APENAS PARA CPF VÁLIDO. CONFIRA O CADASTRO.'); return
+    st.subheader('NOVA CONSULTA SCPC')
+    st.caption('A CONSULTA PODE SER COBRADA MESMO QUANDO NADA CONSTA. CONFIRA A TARIFA E A PERMISSÃO DA SUA CONTA GETBYTE.')
+    configured=bool(chave_getbyte())
+    if not configured: st.warning('GETBYTE_API_KEY NÃO CONFIGURADA. O HISTÓRICO CONTINUA DISPONÍVEL.')
+    if not cli['ativo']: st.info('LOCATÁRIO INATIVO: APENAS HISTÓRICO DISPONÍVEL.')
+    try: historico=db.historico_scpc(AUTOR,cid,cpf,dias)
+    except (ValueError,ErroValidacao) as e: st.error(str(e)); return
+    except Exception: st.error('NÃO FOI POSSÍVEL CARREGAR O HISTÓRICO.'); return
+    recente=bool(historico and historico[0]['criado_em']>int(time.time())-3600)
+    if recente: st.info('JÁ EXISTE CONSULTA OU TENTATIVA NOS ÚLTIMOS 60 MINUTOS. USE O HISTÓRICO.')
+    with st.form(f'scpc_request_{cid}_{cpf}_{st.session_state.get("scpc_rev",0)}',clear_on_submit=True):
+        confirmado=st.checkbox('CONFIRMO A FINALIDADE AUTORIZADA, A PERMISSÃO DE ARMAZENAMENTO E A COBRANÇA DESTA CONSULTA.')
+        ok=st.form_submit_button('CONSULTAR SCPC / BOA VISTA',type='primary',disabled=not configured or not cli['ativo'] or recente,width='stretch')
+    if ok:
+        if not confirmado: st.warning('CONFIRME AS CONDIÇÕES PARA CONSULTAR.')
+        else:
+            try:
+                with st.spinner('CONSULTANDO BOA VISTA / SCPC...'):
+                    id_=executar_scpc(db,AUTOR,cid,cpf,chave_getbyte(),dias)
+                st.session_state.scpc_ultima=id_
+                st.session_state.flash='CONSULTA SCPC REALIZADA E REGISTRADA NO HISTÓRICO.'
+            except (ValueError,ErroValidacao) as e: st.session_state.scpc_notice=str(e)
+            except Exception: st.session_state.scpc_notice='NÃO FOI POSSÍVEL CONFIRMAR A CONSULTA. CONFIRA O HISTÓRICO E O PAINEL GETBYTE ANTES DE REPETIR.'
+            st.session_state.scpc_rev=st.session_state.get('scpc_rev',0)+1
+            st.rerun()
+    if notice:=st.session_state.pop('scpc_notice',None): st.warning(notice)
+    st.divider(); st.subheader('HISTÓRICO DE CONSULTAS')
+    if not historico: st.info('NENHUMA CONSULTA REGISTRADA PARA ESTE CPF.'); return
+    def situacao(r):
+        if r['estado']=='CONCLUIDA':
+            v=json.loads(r['resultado']).get('situacao')
+            return {'consta':'COM RESTRIÇÕES','nada_consta':'NADA CONSTA','nao_informado':'NÃO INFORMADO'}.get(v,'NÃO INFORMADO')
+        return r['estado']
+    tabela([{'CONSULTA':r['id'],'DATA':_scpc_data(r['criado_em']),'SITUAÇÃO':situacao(r),'REGISTRADA POR':r['usuario']} for r in historico])
+    idmap={r['id']:r for r in historico}
+    latest=st.session_state.pop('scpc_ultima',None)
+    chave=f'scpc_hist_{cid}_{cpf}_{st.session_state.get("scpc_rev",0)}'
+    if latest in idmap: st.session_state[chave]=latest
+    sel=st.selectbox('CONSULTA PARA VISUALIZAR',list(idmap),format_func=lambda i:f"{_scpc_data(idmap[i]['criado_em'])} — {situacao(idmap[i])}",key=chave)
+    r=idmap[sel]
+    st.caption('REGISTRO EXPIRA EM: '+_scpc_data(r['expira_em']))
+    if r['estado']=='CONCLUIDA': _scpc_resultado(r,cli)
+    else: st.warning(r.get('mensagem') or 'RESULTADO NÃO GRAVADO. CONFIRA O PAINEL GETBYTE ANTES DE REPETIR.')
+    if r['criado_em']<=int(time.time())-3600:
+        with st.expander('EXCLUIR REGISTRO DO HISTÓRICO'):
+            confirma=st.checkbox('CONFIRMO A EXCLUSÃO DESTE REGISTRO.',key='scpc_del_conf_'+str(sel))
+            if st.button('EXCLUIR CONSULTA',key='scpc_del_'+str(sel),disabled=not confirma):
+                op(lambda:db.excluir_scpc(AUTOR,sel,cid,cpf),'CONSULTA EXCLUÍDA DO HISTÓRICO.')
+
+
+def locacao_desc(r): return f"#{r['numero_contrato']:06d} — {r['cliente']} — {r['placa']} ({r['status']})"
 
 
 def locacoes_page():
@@ -308,8 +541,8 @@ def locacoes_page():
     rows=db.locacoes()
     t1,t2,t3=st.tabs(['CONSULTAR CONTRATOS','NOVA LOCAÇÃO','GERENCIAR CONTRATO'])
     with t1:
-        a,b=st.columns(2); termo=a.text_input('PESQUISAR POR NOME, PLACA OU CPF/CNPJ',key='loc_busca'); sit=b.selectbox('SITUAÇÃO',['TODAS','ATIVA','ENCERRADA','CANCELADA'],key='loc_sit')
-        tabela(locacoes_tab([r for r in busca(rows,termo,['cliente','cpf','placa']) if sit=='TODAS' or r['status']==sit]))
+        a,b=st.columns(2); termo=a.text_input('PESQUISAR POR NÚMERO DO CONTRATO, NOME, PLACA OU CPF/CNPJ',key='loc_busca'); sit=b.selectbox('SITUAÇÃO',['TODAS','ATIVA','ENCERRADA','CANCELADA'],key='loc_sit')
+        tabela(locacoes_tab([r for r in busca(rows,termo,['cliente','cpf','placa','numero_contrato']) if sit=='TODAS' or r['status']==sit]))
     with t2:
         clientes=db.read('SELECT * FROM clientes WHERE ativo=1 ORDER BY nome'); motos=[m for m in db.frota() if m['situacao']=='DISPONÍVEL']
         if not clientes or not motos:
@@ -397,7 +630,7 @@ def locacoes_page():
                 snap=json.loads(r['contrato_json'])
                 st.write('**TIPO DE CONTRATO:** '+snap['tipo']+'  |  **PRAZO MÍNIMO ATÉ:** '+br(snap['fim_minimo']))
                 if snap['tipo']==PROMESSA: st.write('**VALOR RESIDUAL:** '+moeda(snap['valor_residual']))
-                st.download_button('GERAR CONTRATO COMPLETO (PDF)',gerar_contrato_pdf(snap,r['id']),file_name=f'contrato_supera_{r["id"]:06d}.pdf',mime='application/pdf',key='contrato_v2_pdf',type='primary',width='stretch')
+                st.download_button('GERAR CONTRATO COMPLETO (PDF)',gerar_contrato_pdf(snap,r['numero_contrato']),file_name=f'contrato_supera_{r["numero_contrato"]:06d}.pdf',mime='application/pdf',key='contrato_v2_pdf',type='primary',width='stretch')
                 st.caption('DOCUMENTO PRESERVADO CONFORME OS DADOS DA EMISSÃO. PENDENTE DE ASSINATURA DIGITAL.')
             else:
                 st.info('LOCAÇÃO SEM MODELO DE CONTRATO PDF VINCULADO. A FICHA OPERACIONAL CONTINUA DISPONÍVEL; UTILIZE O CONTRATO PRÓPRIO ASSINADO.')
@@ -407,8 +640,8 @@ def locacoes_page():
                 tabela(parcelas_tab(ps))
             else:
                 tabela([{'PARCELA':p['numero'],'VENCIMENTO':br(p['vencimento']),'VALOR PREVISTO':moeda(p['valor']),'CANCELADA':'SIM' if p['cancelada'] else 'NÃO'} for p in ps])
-            dados=[{'CAMPO':k,'INFORMAÇÃO':v} for k,v in [('CONTRATO',f"#{r['id']:06d}"),('LOCATÁRIO',r['cliente']),('CPF/CNPJ',r['cpf']),('TELEFONE',r['telefone']),('VEÍCULO',f"{r['marca']} {r['modelo']} — {r['placa']}"),('DATA DE RETIRADA',br(r['inicio'])),('PREVISÃO DE DEVOLUÇÃO',br(r['previsao_fim'])),('VALOR SEMANAL',moeda(r['valor'])),('1º VENCIMENTO',br(r['vencimento_inicial'])),('CAUÇÃO PREVISTA',moeda(r['caucao'])),('KM DE SAÍDA',r['km_saida']),('SITUAÇÃO',r['status']),('OBSERVAÇÕES',r['observacoes'])]]
-            st.download_button('GERAR FICHA DE LOCAÇÃO (PDF)',pdf_tabela(EMPRESA,'FICHA DE LOCAÇÃO — CONTROLE OPERACIONAL',['CAMPO','INFORMAÇÃO'],dados,nota='DOCUMENTO DE CONTROLE INTERNO. NÃO SUBSTITUI UM CONTRATO JURÍDICO ASSINADO.'),file_name=f'locacao_{r["id"]:06d}.pdf',mime='application/pdf',key='ficha_loc')
+            dados=[{'CAMPO':k,'INFORMAÇÃO':v} for k,v in [('CONTRATO',f"#{r['numero_contrato']:06d}"),('LOCATÁRIO',r['cliente']),('CPF/CNPJ',r['cpf']),('TELEFONE',r['telefone']),('VEÍCULO',f"{r['marca']} {r['modelo']} — {r['placa']}"),('DATA DE RETIRADA',br(r['inicio'])),('PREVISÃO DE DEVOLUÇÃO',br(r['previsao_fim'])),('VALOR SEMANAL',moeda(r['valor'])),('1º VENCIMENTO',br(r['vencimento_inicial'])),('CAUÇÃO PREVISTA',moeda(r['caucao'])),('KM DE SAÍDA',r['km_saida']),('SITUAÇÃO',r['status']),('OBSERVAÇÕES',r['observacoes'])]]
+            st.download_button('GERAR FICHA DE LOCAÇÃO (PDF)',pdf_tabela(EMPRESA,'FICHA DE LOCAÇÃO — CONTROLE OPERACIONAL',['CAMPO','INFORMAÇÃO'],dados,nota='DOCUMENTO DE CONTROLE INTERNO. NÃO SUBSTITUI UM CONTRATO JURÍDICO ASSINADO.'),file_name=f'locacao_{r["numero_contrato"]:06d}.pdf',mime='application/pdf',key='ficha_loc')
             if r['status']=='ATIVA':
                 st.divider(); a,b=st.columns(2)
                 with a:
@@ -436,12 +669,12 @@ def financeiro_page():
     a,b,c=st.columns(3); a.metric('TOTAL A RECEBER',moeda(sum(r['saldo'] for r in p))); b.metric('EM ATRASO',moeda(sum(r['saldo'] for r in p if r['situacao']=='VENCIDA'))); c.metric('TOTAL RECEBIDO',moeda(sum(r['valor'] for r in g if not r['estornado'])))
     t1,t2,t3=st.tabs(['PARCELAS E DÉBITOS','REGISTRAR RECEBIMENTO','RECEBIMENTOS E ESTORNOS'])
     with t1:
-        a,b=st.columns(2); termo=a.text_input('PESQUISAR POR CPF/CNPJ, LOCATÁRIO OU PLACA',key='busca_fin'); sit=b.selectbox('SITUAÇÃO',['TODAS','A VENCER','VENCIDA','PARCIAL','PAGA','CANCELADA'])
+        a,b=st.columns(2); termo=a.text_input('PESQUISAR POR CONTRATO, CPF/CNPJ, LOCATÁRIO OU PLACA',key='busca_fin'); sit=b.selectbox('SITUAÇÃO',['TODAS','A VENCER','VENCIDA','PARCIAL','PAGA','CANCELADA'])
         a,b=st.columns(2); ini=a.date_input('VENCIMENTO INICIAL',value=None,format='DD/MM/YYYY'); fim=b.date_input('VENCIMENTO FINAL',value=None,format='DD/MM/YYYY')
-        arr=[r for r in busca(p,termo,['cpf','cliente','placa']) if (sit=='TODAS' or r['situacao']==sit) and (not ini or r['vencimento']>=str(ini)) and (not fim or r['vencimento']<=str(fim))]; tabela(parcelas_tab(arr))
+        arr=[r for r in busca(p,termo,['cpf','cliente','placa','numero_contrato']) if (sit=='TODAS' or r['situacao']==sit) and (not ini or r['vencimento']>=str(ini)) and (not fim or r['vencimento']<=str(fim))]; tabela(parcelas_tab(arr))
     with t2:
-        termo=st.text_input('LOCALIZAR DÉBITO POR CPF/CNPJ OU PLACA',key='busca_baixa'); aberto=[r for r in busca(p,termo,['cpf','cliente','placa']) if r['saldo']>0]
-        r=select_reg('PARCELA EM ABERTO',aberto,lambda r:f"{r['cliente']} | {r['placa']} | PARC. {r['numero']} | {br(r['vencimento'])} | SALDO {moeda(r['saldo'])}",'baixa_parcela')
+        termo=st.text_input('LOCALIZAR DÉBITO POR CONTRATO, CPF/CNPJ OU PLACA',key='busca_baixa'); aberto=[r for r in busca(p,termo,['cpf','cliente','placa','numero_contrato']) if r['saldo']>0]
+        r=select_reg('PARCELA EM ABERTO',aberto,lambda r:f"#{r['numero_contrato']:06d} | {r['cliente']} | {r['placa']} | PARC. {r['numero']} | {br(r['vencimento'])} | SALDO {moeda(r['saldo'])}",'baixa_parcela')
         if r:
             a,b,c=st.columns(3); a.metric('VALOR DA PARCELA',moeda(r['valor'])); b.metric('JÁ RECEBIDO',moeda(r['recebido'])); c.metric('SALDO',moeda(r['saldo']))
             with st.form('recebe_'+str(r['id']),clear_on_submit=True):
@@ -449,10 +682,10 @@ def financeiro_page():
             if salvar: op(lambda:db.receber(AUTOR,r['id'],data,centavos(val),forma,obs),'RECEBIMENTO REGISTRADO COM SUCESSO.')
         else: st.info('NENHUM SALDO EM ABERTO ENCONTRADO.')
     with t3:
-        termo=st.text_input('PESQUISAR RECEBIMENTOS',key='busca_pg'); arr=busca(g,termo,['cliente','cpf','placa']); tabela(pag_tab(arr))
-        r=select_reg('SELECIONE UM RECEBIMENTO',[r for r in arr if not r['estornado']],lambda r:f"{r['id']} — {r['cliente']} — {br(r['data'])} — {moeda(r['valor'])}",'pg_sel')
+        termo=st.text_input('PESQUISAR RECEBIMENTOS',key='busca_pg'); arr=busca(g,termo,['cliente','cpf','placa','numero_contrato']); tabela(pag_tab(arr))
+        r=select_reg('SELECIONE UM RECEBIMENTO',[r for r in arr if not r['estornado']],lambda r:f"{r['id']} — CONTRATO #{r['numero_contrato']:06d} — {r['cliente']} — {br(r['data'])} — {moeda(r['valor'])}",'pg_sel')
         if r:
-            rec=[{'CAMPO':k,'INFORMAÇÃO':v} for k,v in [('COMPROVANTE',r['id']),('LOCATÁRIO',r['cliente']),('PLACA',r['placa']),('CONTRATO',r['locacao_id']),('PARCELA',r['numero']),('DATA',br(r['data'])),('VALOR RECEBIDO',moeda(r['valor'])),('FORMA',r['forma'])]]
+            rec=[{'CAMPO':k,'INFORMAÇÃO':v} for k,v in [('COMPROVANTE',r['id']),('LOCATÁRIO',r['cliente']),('PLACA',r['placa']),('CONTRATO',f"{r['numero_contrato']:06d}"),('PARCELA',r['numero']),('DATA',br(r['data'])),('VALOR RECEBIDO',moeda(r['valor'])),('FORMA',r['forma'])]]
             st.download_button('GERAR RECIBO DE PAGAMENTO (PDF)',pdf_tabela(EMPRESA,'RECIBO DE PAGAMENTO',['CAMPO','INFORMAÇÃO'],rec),file_name=f'recibo_{r["id"]}.pdf',mime='application/pdf',key='recibo_pg')
             with st.expander('ESTORNAR RECEBIMENTO'):
                 confirma=st.checkbox('CONFIRMO O ESTORNO. O SALDO DA PARCELA SERÁ RESTABELECIDO.',key='est_conf_'+str(r['id']))
@@ -486,7 +719,7 @@ def multas_page():
     rows=db.multas(); motos=db.frota(); locs=db.locacoes()
     t1,t2,t3=st.tabs(['CONSULTAR MULTAS','CADASTRAR MULTA','ATUALIZAR PAGAMENTO'])
     with t1:
-        termo=st.text_input('PESQUISAR POR PLACA, PROTOCOLO OU LOCATÁRIO',key='busca_multas'); tabela(multa_tab(busca(rows,termo,['placa','protocolo','cliente'])))
+        termo=st.text_input('PESQUISAR POR PLACA, PROTOCOLO, LOCATÁRIO OU CONTRATO',key='busca_multas'); tabela(multa_tab(busca(rows,termo,['placa','protocolo','cliente','numero_contrato'])))
     with t2:
         m=select_reg('VEÍCULO',motos,lambda r:f"{r['placa']} — {r['modelo']}",'multa_moto')
         if m:
@@ -507,7 +740,7 @@ def multas_page():
 
 
 def vistorias_tab(rows):
-    return [{'VISTORIA':f"#{r['id']:06d}",'PLACA':r['placa_registro'],'TIPO':r['tipo'],'DATA':br(r['data']),'HORA':r['hora'],'VEÍCULO':r['moto_registro'],'KM':r['km'],'RESULTADO':r['resultado'],'ANEXOS':r['quantidade_anexos'],'RESPONSÁVEL':r['responsavel']} for r in rows]
+    return [{'VISTORIA':f"#{r['id']:06d}",'PLACA':r['placa_registro'],'TIPO':r['tipo'],'CONTRATO':f"#{r['numero_contrato']:06d}" if r['numero_contrato'] is not None else '—','DATA':br(r['data']),'HORA':r['hora'],'VEÍCULO':r['moto_registro'],'KM':r['km'],'RESULTADO':r['resultado'],'ANEXOS':r['quantidade_anexos'],'RESPONSÁVEL':r['responsavel']} for r in rows]
 
 
 def _campos_anexos(prefixo):
@@ -531,7 +764,7 @@ def _mostrar_vistoria(r):
     elif r['resultado']=='CONFORME': st.success('RESULTADO: CONFORME')
     else: st.info('RESULTADO: PENDENTE DE VERIFICAÇÃO')
     st.write('**VEÍCULO:** '+r['moto_registro']+'  |  **HORÁRIO:** '+r['hora']+'  |  **COMBUSTÍVEL:** '+r['combustivel'])
-    st.write('**REGISTRADO POR:** '+r['responsavel']+'  |  **CONTRATO:** '+(f"#{r['locacao_id']:06d} - {r['locatario_registro']}" if r['locacao_id'] else 'SEM VÍNCULO'))
+    st.write('**REGISTRADO POR:** '+r['responsavel']+'  |  **CONTRATO:** '+(f"#{r['numero_contrato']:06d} - {r['locatario_registro']}" if r['locacao_id'] else 'SEM VÍNCULO'))
     if r['placa_atual']!=r['placa_registro']: st.caption('PLACA ATUAL DO VEÍCULO: '+r['placa_atual'])
     check=json.loads(r['checklist']); tabela([{'ITEM':k,'CONDIÇÃO':v} for k,v in check.items()])
     a,b=st.columns(2)
@@ -540,7 +773,7 @@ def _mostrar_vistoria(r):
     with b:
         st.markdown('**OBSERVAÇÕES**'); st.write(r['observacoes'] or 'SEM OBSERVAÇÕES.')
     anexos=db.anexos_vistoria(r['id'])
-    campos=[('VISTORIA',f"#{r['id']:06d}"),('PLACA',r['placa_registro']),('VEÍCULO',r['moto_registro']),('TIPO',r['tipo']),('DATA / HORA',br(r['data'])+' '+r['hora']),('KM',r['km']),('COMBUSTÍVEL',r['combustivel']),('RESULTADO',r['resultado']),('CONTRATO',f"#{r['locacao_id']:06d}" if r['locacao_id'] else 'SEM VÍNCULO'),('LOCATÁRIO',r['locatario_registro'] or '-'),('RESPONSÁVEL',r['responsavel']),('AVARIAS',r['avarias'] or '-'),('OBSERVAÇÕES',r['observacoes'] or '-')]
+    campos=[('VISTORIA',f"#{r['id']:06d}"),('PLACA',r['placa_registro']),('VEÍCULO',r['moto_registro']),('TIPO',r['tipo']),('DATA / HORA',br(r['data'])+' '+r['hora']),('KM',r['km']),('COMBUSTÍVEL',r['combustivel']),('RESULTADO',r['resultado']),('CONTRATO',f"#{r['numero_contrato']:06d}" if r['locacao_id'] else 'SEM VÍNCULO'),('LOCATÁRIO',r['locatario_registro'] or '-'),('RESPONSÁVEL',r['responsavel']),('AVARIAS',r['avarias'] or '-'),('OBSERVAÇÕES',r['observacoes'] or '-')]
     campos+=list(check.items())
     campos += [(f"ANEXO {i+1} ({a['tipo']})", f"{a['nome']} - {tamanho_mb(a['tamanho'])}") for i,a in enumerate(anexos)]
     pdf=pdf_tabela(EMPRESA,'RELATÓRIO DE VISTORIA Nº '+str(r['id']).zfill(6),['CAMPO / ITEM','INFORMAÇÃO'],[{'CAMPO / ITEM':k,'INFORMAÇÃO':v} for k,v in campos],nota='OS ARQUIVOS DE FOTO E VÍDEO ESTÃO REGISTRADOS NA VISTORIA ONLINE; ESTE PDF LISTA OS ANEXOS, SEM INCORPORÁ-LOS.')
@@ -603,7 +836,7 @@ def vistorias_page():
                 with st.form(prefixo,clear_on_submit=False):
                     a,b,c=st.columns(3)
                     tipo=a.selectbox('TIPO DE VISTORIA *',list(TIPOS_VISTORIA)); data=b.date_input('DATA DA VISTORIA *',value=hoje(),max_value=hoje(),format='DD/MM/YYYY'); hora=c.time_input('HORA DA VISTORIA *',value=agora_local().time().replace(second=0,microsecond=0),step=60)
-                    loc=st.selectbox('VINCULAR CONTRATO (OPCIONAL)',ids,index=1 if contratos and contratos[0]['status']=='ATIVA' else 0,format_func=lambda x:'SEM VÍNCULO' if x is None else f"#{x:06d} — {mapa[x]['cliente']} — {mapa[x]['status']} ({br(mapa[x]['inicio'])})")
+                    loc=st.selectbox('VINCULAR CONTRATO (OPCIONAL)',ids,index=1 if contratos and contratos[0]['status']=='ATIVA' else 0,format_func=lambda x:'SEM VÍNCULO' if x is None else f"#{mapa[x]['numero_contrato']:06d} — {mapa[x]['cliente']} — {mapa[x]['status']} ({br(mapa[x]['inicio'])})")
                     a,b=st.columns(2); km=a.number_input('QUILOMETRAGEM NA VISTORIA (KM) *',min_value=0,max_value=9999999,value=min(moto['km'],9999999),step=1); combustivel=b.selectbox('NÍVEL DE COMBUSTÍVEL',list(COMBUSTIVEL))
                     st.subheader('CHECKLIST DO VEÍCULO — '+moto['tipo_veiculo'])
                     st.caption('MARQUE O ESTADO DE CADA ITEM. ITENS NÃO AVALIADOS DEVEM PERMANECER COMO NÃO VERIFICADO.')
@@ -764,10 +997,10 @@ def relatorios_page():
         elif tipo=='MANUTENÇÃO':
             arr=[r for r in db.manutencoes() if dentro(r['abertura'])]; res=manut_tab(arr); cols=['ORDEM','PLACA','ABERTURA','CONCLUSÃO','DESCRIÇÃO','FORNECEDOR','KM','CUSTO','SITUAÇÃO']; resumo.append('CUSTOS REGISTRADOS (INCLUINDO ESTIMATIVAS DE ORDENS ABERTAS): '+moeda(sum(r['custo'] for r in arr)))
         elif tipo=='MULTAS':
-            arr=[r for r in db.multas() if dentro(r['data_infracao'])]; res=multa_tab(arr); cols=['MULTA','PLACA','LOCATÁRIO','INFRAÇÃO','VENCIMENTO','DESCRIÇÃO','VALOR','PAGO','REEMBOLSO','SITUAÇÃO']
+            arr=[r for r in db.multas() if dentro(r['data_infracao'])]; res=multa_tab(arr); cols=['MULTA','PLACA','LOCATÁRIO','CONTRATO','INFRAÇÃO','VENCIMENTO','DESCRIÇÃO','VALOR','PAGO','REEMBOLSO','SITUAÇÃO']
         elif tipo=='VISTORIAS':
             a,b=st.columns(2); placa=placa_normalizada(a.text_input('PLACA (OPCIONAL)',max_chars=8,key='rel_v_placa')); t=b.selectbox('TIPO DE VISTORIA',['TODAS',*TIPOS_VISTORIA],key='rel_v_tipo')
-            arr=db.vistorias(placa or None,None if t=='TODAS' else t,ini,fim); res=vistorias_tab(arr); cols=['VISTORIA','PLACA','TIPO','DATA','HORA','VEÍCULO','KM','RESULTADO','ANEXOS','RESPONSÁVEL']
+            arr=db.vistorias(placa or None,None if t=='TODAS' else t,ini,fim); res=vistorias_tab(arr); cols=['VISTORIA','PLACA','TIPO','CONTRATO','DATA','HORA','VEÍCULO','KM','RESULTADO','ANEXOS','RESPONSÁVEL']
             nota='ESTE RELATÓRIO LISTA AS VISTORIAS E A QUANTIDADE DE ANEXOS. CONSULTE OS ARQUIVOS ORIGINAIS NO MÓDULO VISTORIAS.'
         elif tipo=='RESULTADO FINANCEIRO':
             receb=sum(r['valor'] for r in db.pagamentos() if not r['estornado'] and dentro(r['data'])); manut=sum(r['custo'] for r in db.manutencoes() if r['status']=='CONCLUÍDA' and dentro(r['fechamento'])); multas=db.multas(); multa=sum(r['valor_pago'] for r in multas if dentro(r['data_pagamento'])); reemb=sum(r['reembolso'] for r in multas if dentro(r['data_reembolso'])); total=receb+reemb-manut-multa
@@ -799,7 +1032,7 @@ def usuarios_page():
 
 paginas={'VISÃO GERAL':dashboard,'FROTA DE VEÍCULOS':frota_page,'LOCATÁRIOS':clientes_page,'CONTRATOS DE LOCAÇÃO':locacoes_page,'VISTORIAS':vistorias_page,'CONTROLE DE ÓLEO':oleo_page}
 if ADMIN:
-    paginas.update({'FINANCEIRO':financeiro_page,'MANUTENÇÃO':manutencao_page,'MULTAS':multas_page,'RELATÓRIOS GERENCIAIS':relatorios_page,'GESTÃO DE USUÁRIOS':usuarios_page})
+    paginas.update({'FINANCEIRO':financeiro_page,'MANUTENÇÃO':manutencao_page,'MULTAS':multas_page,'RELATÓRIOS GERENCIAIS':relatorios_page,'CONSULTA SCPC':scpc_page,'GESTÃO DE USUÁRIOS':usuarios_page})
 
 if st.session_state.get('pagina') not in paginas: st.session_state.pagina='VISÃO GERAL'
 with st.sidebar:
@@ -812,7 +1045,7 @@ with st.sidebar:
     st.markdown(f'**{usuario["nome"]}**')
     st.caption(usuario['perfil'])
     if st.button('SAIR',width='stretch'): st.session_state.clear(); st.rerun()
-    st.caption('SUPERA RENT • V4.1')
+    st.caption('SUPERA RENT • V4.3')
 
 if msg:=st.session_state.pop('flash',None): st.success(msg)
 paginas[st.session_state.pagina]()
