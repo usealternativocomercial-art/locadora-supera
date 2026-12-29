@@ -9,11 +9,21 @@ import streamlit as st
 import db as banco_modulo
 from db import Database, ErroValidacao, caixa, digitos, placa_normalizada, centavos, moeda, br, hoje, data_periodo
 from relatorios import pdf_tabela
+from marca import LOGO_PATH, logo_bytes
 from contratos import (TIPOS, CONVENCIONAL, PROMESSA, RAZAO_SOCIAL, CNPJ, ENDERECO_PADRAO, CIDADE_PADRAO, ENCARGOS, prazo_final, vencimentos_periodo, gerar_contrato_pdf)
 
-st.set_page_config(page_title='Locadora Supera | Gestão', page_icon='🏍️', layout='wide', initial_sidebar_state='expanded')
+st.set_page_config(page_title='SUPERA RENT | Gestão de Veículos', page_icon=str(LOGO_PATH) if LOGO_PATH.is_file() else '🚘', layout='wide', initial_sidebar_state='expanded')
+
+def mostrar_logo(posicao='modulo'):
+    with st.container(key='marca_'+posicao):
+        if logo_bytes():
+            st.image(logo_bytes(),width='stretch',alt='SUPERA RENT — LOCAÇÃO DE VEÍCULOS')
+        else:
+            st.markdown('**SUPERA RENT** — LOCAÇÃO DE VEÍCULOS')
+
 
 if getattr(banco_modulo,'VERSAO_MODULO',None)!='4.0':
+    mostrar_logo('login')
     st.error('VERSÃO DO BANCO INCOMPATÍVEL. CONFIRA O db.py DA V4 NO GITHUB E USE MANAGE APP → REBOOT APP.')
     st.stop()
 try:
@@ -45,11 +55,14 @@ st.markdown('''<style>
 .stTabs [data-baseweb="tab"] {font-weight:600; font-size:14px;}
 .stForm {background:#FFFFFF; border:1px solid #DCE6EB; border-radius:12px; padding:18px;}
 [data-testid="stDataFrame"] {border-radius:10px;}
-.supera-logo {font-size:31px; font-weight:850; color:#FFFFFF; letter-spacing:-1.6px; line-height:1.2;}
-.supera-logo span {color:#54D3D7;}
-.supera-sub {font-size:11px; font-weight:700; color:#A9C7D3; letter-spacing:2.5px; margin:1px 0 22px;}
-.login-brand {text-align:center; font-size:40px; font-weight:800; color:#14394C; letter-spacing:-2px; margin:20px 0 0;}
-.login-sub {text-align:center; color:#647E8B; font-size:13px; letter-spacing:2px; font-weight:650; margin-bottom:25px;}
+.st-key-marca_login, .st-key-marca_sidebar, .st-key-marca_modulo {background:#fff; overflow:hidden; border-radius:8px; box-sizing:border-box; border:1px solid #E0E9EF;}
+.st-key-marca_login [data-testid="stImage"], .st-key-marca_sidebar [data-testid="stImage"], .st-key-marca_modulo [data-testid="stImage"] {overflow:hidden;}
+.st-key-marca_login [data-testid="stImage"] img, .st-key-marca_sidebar [data-testid="stImage"] img, .st-key-marca_modulo [data-testid="stImage"] img {display:block; width:100%; height:auto; margin:-6.5% 0; object-fit:contain;}
+.st-key-marca_login {max-width:520px; width:100%; margin:14px auto 20px; padding:8px 12px;}
+.st-key-marca_sidebar p {color:#0B3266 !important;}
+.st-key-marca_sidebar {width:100%; max-width:320px; margin:3px auto 12px; padding:7px 8px;}
+.st-key-marca_modulo {max-width:340px; width:100%; margin:0 0 8px auto; padding:5px 10px;}
+@media(max-width:640px) {.st-key-marca_modulo {max-width:300px; margin:0 auto 8px;} .st-key-marca_login {max-width:420px;}}
 </style>''', unsafe_allow_html=True)
 
 @st.cache_resource(show_spinner=False)
@@ -63,14 +76,17 @@ try:
     if not db.possui_usuarios():
         u,p=config('ADMIN_USER'),config('ADMIN_PASSWORD')
         if not u or not p:
+            mostrar_logo('login')
             st.title(EMPRESA)
             st.warning('CONFIGURAÇÃO INICIAL NECESSÁRIA')
             st.write('DEFINA ADMIN_USER E ADMIN_PASSWORD NAS VARIÁVEIS DE AMBIENTE OU NO ARQUIVO .streamlit/secrets.toml. NÃO HÁ SENHA PADRÃO.')
             st.stop()
         db.configurar_admin(u,p)
 except ErroValidacao as e:
+    mostrar_logo('login')
     st.error(str(e)); st.stop()
 except Exception:
+    mostrar_logo('login')
     traceback.print_exc(); st.error('NÃO FOI POSSÍVEL CONECTAR À BASE DE DADOS. VERIFIQUE DATABASE_URL E AS CONFIGURAÇÕES.'); st.stop()
 
 # Sessão e autenticação. Perfis e ativação são consultados a cada interação.
@@ -81,7 +97,7 @@ if not usuario:
     st.session_state.uid=None
     a,b,c=st.columns([1,1.3,1])
     with b:
-        st.markdown('<div class="login-brand">SUPERA<span style="color:#087F8C">.</span></div><div class="login-sub">LOCADORA · GESTÃO DE FROTA</div>', unsafe_allow_html=True)
+        mostrar_logo('login')
         with st.form('login'):
             st.subheader('ACESSO AO SISTEMA')
             login=st.text_input('USUÁRIO')
@@ -178,8 +194,12 @@ def busca(rows, termo, campos):
 
 
 def header(titulo, subtitulo):
-    st.title(titulo)
-    st.caption(subtitulo)
+    texto, marca=st.columns([3,1.1], vertical_alignment='center')
+    with texto:
+        st.title(titulo)
+        st.caption(subtitulo)
+    with marca:
+        mostrar_logo('modulo')
 
 
 def dashboard():
@@ -783,7 +803,7 @@ if ADMIN:
 
 if st.session_state.get('pagina') not in paginas: st.session_state.pagina='VISÃO GERAL'
 with st.sidebar:
-    st.markdown('<div class="supera-logo">SUPERA<span>.</span></div><div class="supera-sub">LOCAÇÃO DE VEÍCULOS</div>',unsafe_allow_html=True)
+    mostrar_logo('sidebar')
     st.caption('GESTÃO OPERACIONAL')
     for nome in paginas:
         if st.button(nome,key='nav_'+nome,type='primary' if st.session_state.pagina==nome else 'secondary',width='stretch'):
@@ -792,7 +812,7 @@ with st.sidebar:
     st.markdown(f'**{usuario["nome"]}**')
     st.caption(usuario['perfil'])
     if st.button('SAIR',width='stretch'): st.session_state.clear(); st.rerun()
-    st.caption('LOCADORA SUPERA • V4.0')
+    st.caption('SUPERA RENT • V4.1')
 
 if msg:=st.session_state.pop('flash',None): st.success(msg)
 paginas[st.session_state.pagina]()

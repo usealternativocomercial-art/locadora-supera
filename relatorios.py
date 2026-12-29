@@ -6,16 +6,17 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 from db import hoje, br
+from marca import desenhar_logo_pdf
 
 
 def pdf_tabela(empresa, titulo, colunas, registros, resumo=None, nota=None):
     buffer = BytesIO()
     largura, altura = landscape(A4)
-    doc = SimpleDocTemplate(buffer, pagesize=(largura, altura), leftMargin=32, rightMargin=32, topMargin=34, bottomMargin=40, title=titulo, author=empresa)
+    doc = SimpleDocTemplate(buffer, pagesize=(largura, altura), leftMargin=32, rightMargin=32, topMargin=78, bottomMargin=40, title=titulo, author=empresa)
     styles = getSampleStyleSheet()
     cell = ParagraphStyle('celula', fontName='Helvetica', fontSize=8, leading=10, wordWrap='CJK')
     header = ParagraphStyle('cabecalho', parent=cell, fontName='Helvetica-Bold', textColor=colors.white)
-    story = [Paragraph(escape(empresa), styles['Heading1']), Paragraph(escape(titulo), styles['Heading2']), Paragraph('EMISSÃO: ' + br(hoje()), styles['Normal']), Spacer(1, 12)]
+    story = [Paragraph(escape(titulo), styles['Heading1']), Paragraph('EMISSÃO: ' + br(hoje()), styles['Normal']), Spacer(1, 12)]
     for s in resumo or []:
         story.append(Paragraph(escape(str(s)), styles['Normal']))
     if resumo: story.append(Spacer(1, 10))
@@ -30,6 +31,12 @@ def pdf_tabela(empresa, titulo, colunas, registros, resumo=None, nota=None):
     if nota:
         story.extend([Spacer(1,10), Paragraph(escape(nota), styles['Normal'])])
     def footer(canvas, document):
+        if not desenhar_logo_pdf(canvas,32,altura-36,235,47):
+            canvas.setFont('Helvetica-Bold',11)
+            canvas.setFillColor(colors.HexColor('#0B3266'))
+            canvas.drawString(32,altura-40,empresa)
+        canvas.setStrokeColor(colors.HexColor('#CBD5DB'))
+        canvas.line(32,altura-63,largura-32,altura-63)
         canvas.setFont('Helvetica',8)
         canvas.setFillColor(colors.HexColor('#557180'))
         canvas.drawString(32,24,empresa + '  |  USO INTERNO')

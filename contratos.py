@@ -191,8 +191,9 @@ def gerar_contrato_pdf(d,numero,exemplo=False):
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.enums import TA_JUSTIFY,TA_CENTER
     from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer,KeepTogether,Table,TableStyle
+    from marca import desenhar_logo_pdf
     b=BytesIO(); largura,altura=A4
-    doc=SimpleDocTemplate(b,pagesize=A4,leftMargin=51,rightMargin=51,topMargin=53,bottomMargin=52,title=f'CONTRATO DE LOCAÇÃO Nº {numero:06d}',author=d['locador']['razao_social'])
+    doc=SimpleDocTemplate(b,pagesize=A4,leftMargin=51,rightMargin=51,topMargin=78,bottomMargin=52,title=f'CONTRATO DE LOCAÇÃO Nº {numero:06d}',author=d['locador']['razao_social'])
     title=ParagraphStyle('tit',fontName='Helvetica-Bold',fontSize=15,leading=19,alignment=TA_CENTER,spaceAfter=13,textColor=colors.HexColor('#183B4A'))
     subtitle=ParagraphStyle('sub',fontName='Helvetica',fontSize=9.5,leading=13,alignment=TA_CENTER,spaceAfter=16,textColor=colors.HexColor('#45616D'))
     h=ParagraphStyle('heading',fontName='Helvetica-Bold',fontSize=10.5,leading=13.5,spaceBefore=13,spaceAfter=7,keepWithNext=True,textColor=colors.HexColor('#183B4A'))
@@ -216,9 +217,10 @@ def gerar_contrato_pdf(d,numero,exemplo=False):
     # Agrupar o bloco completo para não dividir as assinaturas.
     story.append(KeepTogether(assinatura))
     def rodape(canvas,_):
-        canvas.setStrokeColor(colors.HexColor('#CBD5DB')); canvas.line(51,altura-33,largura-51,altura-33)
-        canvas.setFont('Helvetica-Bold',8); canvas.setFillColor(colors.HexColor('#183B4A')); canvas.drawString(51,altura-25,'SUPERA RENT')
-        canvas.setFont('Helvetica',8); canvas.setFillColor(colors.HexColor('#45616D')); canvas.drawRightString(largura-51,altura-25,f'CONTRATO Nº {numero:06d}')
+        canvas.setStrokeColor(colors.HexColor('#CBD5DB')); canvas.line(51,altura-63,largura-51,altura-63)
+        if not desenhar_logo_pdf(canvas,51,altura-36,225,45):
+            canvas.setFont('Helvetica-Bold',11); canvas.setFillColor(colors.HexColor('#183B4A')); canvas.drawString(51,altura-40,'SUPERA RENT')
+        canvas.setFont('Helvetica',8); canvas.setFillColor(colors.HexColor('#45616D')); canvas.drawRightString(largura-51,altura-40,f'CONTRATO Nº {numero:06d}')
         canvas.setStrokeColor(colors.HexColor('#CBD5DB')); canvas.line(51,39,largura-51,39); canvas.drawString(51,25,'EXEMPLO - DADOS FICTÍCIOS' if exemplo else 'SUPERA RENT LOCAÇÃO DE VEICULOS'); canvas.drawRightString(largura-51,25,f'PÁGINA {canvas.getPageNumber()}')
     doc.build(story,onFirstPage=rodape,onLaterPages=rodape)
     return b.getvalue()
