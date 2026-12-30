@@ -13,7 +13,14 @@ import time
 from decimal import Decimal, ROUND_HALF_UP
 from calendar import monthrange
 
-VERSAO_MODULO = "4.4"
+VERSAO_MODULO = "4.5"
+MOVIMENTOS_RENTABILIDADE = (
+    ('ALUGUEL RECEBIDO', 'ENTRADA'),
+    ('REPASSE DE MANUTENÇÃO RECEBIDO', 'ENTRADA'),
+    ('REEMBOLSO DE MULTA RECEBIDO', 'ENTRADA'),
+    ('CUSTO DE MANUTENÇÃO CONCLUÍDA', 'SAÍDA'),
+    ('MULTA PAGA', 'SAÍDA'),
+)
 CATEGORIAS_MANUTENCAO = ('PNEUS','PEÇAS','MÃO DE OBRA','TROCA DE ÓLEO','REVISÃO','ELÉTRICA','FUNILARIA / PINTURA','OUTRAS')
 from oleo import TIPOS_VEICULO, STATUS_OLEO, RESPONSAVEIS, situacao_oleo, km_valido
 
@@ -587,6 +594,74 @@ class Database:
 
     def multas(self):
         return self.read('''SELECT x.*,m.placa,l.numero_contrato,c.nome AS cliente FROM multas x JOIN motos m ON m.id=x.moto_id LEFT JOIN locacoes l ON l.id=x.locacao_id LEFT JOIN clientes c ON c.id=l.cliente_id ORDER BY x.id DESC''')
+
+    def rentabilidade_veiculo(self, placa, inicio, fim):
+        """Relatório gerencial por ID de veículo, datas inclusivas e centavos inteiros.
+
+        Mesma base do resultado financeiro geral: aluguel e repasses pela data do
+        recebimento não estornado, manutenção pelo fechamento, multas pelas datas
+        dos valores registrados em pagamento e reembolso. Sem cobrar novamente
+        o valor de venda, a margem prevista ou os valores a receber.
+        """
+        placa=placa_normalizada(placa)
+        if not re.fullmatch(r'[A-Z]{3}\d[A-Z0-9]\d{2}',placa):
+            raise ErroValidacao('INFORME A PLACA COMPLETA DO VEÍCULO.')
+        if (not isinstance(inicio,dt.date) or isinstance(inicio,dt.datetime)
+                or not isinstance(fim,dt.date) or isinstance(fim,dt.datetime)
+                or inicio>fim):
+            raise ErroValidacao('INFORME UM PERÍODO VÁLIDO. A DATA INICIAL NÃO PODE SER POSTERIOR À FINAL.')
+        ini,final=str(inicio),str(fim)
+        with self.con() as c:
+            veiculo=self.one(c,'SELECT id,placa,tipo_veiculo,marca,modelo,ano,ativo FROM motos WHERE placa=?',(placa,))
+            if not veiculo:
+                raise ErroValidacao('VEÍCULO NÃO ENCONTRADO PARA ESTA PLACA.')
+            args=(veiculo['id'],ini,final)
+            # UNION ALL evita a multiplicação de custos por vários recebimentos.
+            # Todos os movimentos são calculados a partir dos mesmos registros
+            # que alimentam o resultado geral; nenhuma escrita é realizada.
+            rows=self.rows(c, """
+                SELECT g.data AS data, 'ALUGUEL RECEBIDO' AS tipo, g.id AS referencia,
+                       p.numero AS parcela, l.numero_contrato, g.forma AS descricao, g.valor AS valor
+                FROM pagamentos g
+                JOIN parcelas p ON p.id=g.parcela_id JOIN locacoes l ON l.id=p.locacao_id
+                WHERE l.moto_id=? AND g.estornado=0 AND g.data BETWEEN ? AND ?
+                UNION ALL
+                SELECT g.data, 'REPASSE DE MANUTENÇÃO RECEBIDO', g.id,
+                       NULL, l.numero_contrato, t.descricao, g.valor
+                FROM pagamentos_manutencao g
+                JOIN manutencoes t ON t.id=g.manutencao_id JOIN locacoes l ON l.id=g.locacao_id
+                WHERE t.moto_id=? AND g.estornado=0 AND g.data BETWEEN ? AND ?
+                UNION ALL
+                SELECT x.data_reembolso, 'REEMBOLSO DE MULTA RECEBIDO', x.id,
+                       NULL, l.numero_contrato, x.descricao, x.reembolso
+                FROM multas x LEFT JOIN locacoes l ON l.id=x.locacao_id
+                WHERE x.moto_id=? AND x.reembolso>0 AND x.data_reembolso BETWEEN ? AND ?
+                UNION ALL
+                SELECT t.fechamento, 'CUSTO DE MANUTENÇÃO CONCLUÍDA', t.id,
+                       NULL, l.numero_contrato, t.descricao, t.custo
+                FROM manutencoes t LEFT JOIN locacoes l ON l.id=t.locacao_id
+                WHERE t.moto_id=? AND t.status='CONCLUÍDA' AND t.custo>0 AND t.fechamento BETWEEN ? AND ?
+                UNION ALL
+                SELECT x.data_pagamento, 'MULTA PAGA', x.id,
+                       NULL, l.numero_contrato, x.descricao, x.valor_pago
+                FROM multas x LEFT JOIN locacoes l ON l.id=x.locacao_id
+                WHERE x.moto_id=? AND x.valor_pago>0 AND x.data_pagamento BETWEEN ? AND ?
+                ORDER BY data,tipo,referencia
+                """,args*5)
+        naturezas=dict(MOVIMENTOS_RENTABILIDADE)
+        totais={tipo:0 for tipo in naturezas}
+        mensais={}
+        for r in rows:
+            tipo=r['tipo']; valor=int(r['valor'])
+            r['valor']=valor
+            r['natureza']=naturezas[tipo]
+            totais[tipo]+=valor
+            m=mensais.setdefault(r['data'][:7],{'entradas':0,'saidas':0})
+            m['entradas' if r['natureza']=='ENTRADA' else 'saidas']+=valor
+        entradas=sum(totais[tipo] for tipo,natureza in MOVIMENTOS_RENTABILIDADE if natureza=='ENTRADA')
+        saidas=sum(totais[tipo] for tipo,natureza in MOVIMENTOS_RENTABILIDADE if natureza=='SAÍDA')
+        return dict(veiculo=veiculo,movimentos=rows,totais=totais,entradas=entradas,saidas=saidas,
+                    resultado=entradas-saidas,mensais=[dict(mes=mes,**m) for mes,m in sorted(mensais.items())])
 
     # V3: vistorias e anexos. As mídias são gravadas na mesma transação, em
     # BYTEA (PostgreSQL) / BLOB (SQLite). Nenhuma pasta local é usada no deploy.

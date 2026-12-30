@@ -7,7 +7,7 @@ import traceback
 import pandas as pd
 import streamlit as st
 import db as banco_modulo
-from db import Database, ErroValidacao, caixa, digitos, placa_normalizada, centavos, moeda, br, hoje, data_periodo, CATEGORIAS_MANUTENCAO
+from db import Database, ErroValidacao, caixa, digitos, placa_normalizada, centavos, moeda, br, hoje, data_periodo, CATEGORIAS_MANUTENCAO, MOVIMENTOS_RENTABILIDADE
 from relatorios import pdf_tabela
 from marca import LOGO_PATH, logo_bytes
 from contratos import (TIPOS, CONVENCIONAL, PROMESSA, RAZAO_SOCIAL, CNPJ, ENDERECO_PADRAO, CIDADE_PADRAO, ENCARGOS, prazo_final, vencimentos_periodo, gerar_contrato_pdf)
@@ -22,16 +22,16 @@ def mostrar_logo(posicao='modulo'):
             st.markdown('**SUPERA RENT** — LOCAÇÃO DE VEÍCULOS')
 
 
-if getattr(banco_modulo,'VERSAO_MODULO',None)!='4.4':
+if getattr(banco_modulo,'VERSAO_MODULO',None)!='4.5':
     mostrar_logo('login')
-    st.error('VERSÃO DO BANCO INCOMPATÍVEL. CONFIRA O db.py DA V4.4 NO GITHUB E USE MANAGE APP → REBOOT APP.')
+    st.error('VERSÃO DO BANCO INCOMPATÍVEL. CONFIRA O db.py DA V4.5 NO GITHUB E USE MANAGE APP → REBOOT APP.')
     st.stop()
 try:
     from integracoes import CAMPOS_ENDERECO, UF_BR, validar_cpf, validar_cep, buscar_cep, consultar_nome, executar_scpc, prazo_retencao, montar_endereco
     from oleo import TIPOS_VEICULO, STATUS_OLEO, REGRAS_OLEO, RESPONSAVEIS, MAX_KM
     from vistorias import TIPOS_VISTORIA, checklist_veiculo, CONDICOES, COMBUSTIVEL, FOTO_EXT, VIDEO_EXT, MB, MAX_FOTO, MAX_VIDEO, MAX_TOTAL, MAX_ARQUIVOS, agora_local, tamanho_mb, uploads_para_anexos
 except ImportError:
-    st.error('ARQUIVOS integracoes.py, oleo.py E vistorias.py DA V4.4 NÃO ENCONTRADO OU DESATUALIZADO. CONFIRA O GITHUB E REINICIE O APP.')
+    st.error('ARQUIVOS integracoes.py, oleo.py E vistorias.py DA V4.5 NÃO ENCONTRADO OU DESATUALIZADO. CONFIRA O GITHUB E REINICIE O APP.')
     st.stop()
 
 def config(k, default=''):
@@ -73,7 +73,7 @@ def conectar(url, versao):
     return obj
 
 try:
-    db=conectar(URL, "4.4")
+    db=conectar(URL, "4.5")
     if not db.possui_usuarios():
         u,p=config('ADMIN_USER'),config('ADMIN_PASSWORD')
         if not u or not p:
@@ -1123,9 +1123,95 @@ def oleo_page():
             exportar('HISTÓRICO DE TROCAS DE ÓLEO',registros,COLUNAS_HIST_OLEO,'historico_oleo')
 
 
+NOTA_RENTABILIDADE = (
+    'RESULTADO OPERACIONAL DOS LANÇAMENTOS REGISTRADOS, NÃO LUCRO CONTÁBIL NEM RETORNO SOBRE O INVESTIMENTO. '
+    'ALUGUÉIS E REPASSES: DATA DO RECEBIMENTO, SEM ESTORNOS. MANUTENÇÕES: CUSTO NA CONCLUSÃO, '
+    'INDEPENDENTEMENTE DA DATA DO PAGAMENTO. MULTAS: DATAS DE PAGAMENTO E REEMBOLSO DOS TOTAIS ATUALMENTE REGISTRADOS. '
+    'NÃO INCLUI CAUÇÃO, COBRANÇAS A RECEBER, ORDENS ABERTAS, VALOR DE AQUISIÇÃO, FINANCIAMENTOS, SEGUROS, TRIBUTOS, '
+    'DEPRECIAÇÃO OU OUTRAS DESPESAS NÃO LANÇADAS NESTES MÓDULOS. ESTORNOS E ALTERAÇÕES POSTERIORES PODEM MODIFICAR RESULTADOS HISTÓRICOS.'
+)
+
+COLUNAS_RENTABILIDADE=['PLACA','DATA','MOVIMENTO','REFERÊNCIA','CONTRATO','DESCRIÇÃO','ENTRADA','SAÍDA','RESULTADO']
+
+def _movimento_rentabilidade(placa,r):
+    tipo=r['tipo']
+    if tipo=='ALUGUEL RECEBIDO':
+        referencia=f"RECIBO #{r['referencia']} / PARC. {r['parcela']}"
+    elif tipo=='REPASSE DE MANUTENÇÃO RECEBIDO':
+        referencia=f"RECIBO M-{r['referencia']}"
+    elif tipo=='CUSTO DE MANUTENÇÃO CONCLUÍDA':
+        referencia=f"ORDEM #{r['referencia']}"
+    else:
+        referencia=f"MULTA #{r['referencia']}"
+    entrada=r['valor'] if r['natureza']=='ENTRADA' else 0
+    saida=r['valor'] if r['natureza']=='SAÍDA' else 0
+    return {'PLACA':placa,'DATA':br(r['data']),'MOVIMENTO':tipo,'REFERÊNCIA':referencia,
+            'CONTRATO':f"#{r['numero_contrato']:06d}" if r['numero_contrato'] is not None else '—',
+            'DESCRIÇÃO':r['descricao'] or '—','ENTRADA':moeda(entrada),'SAÍDA':moeda(saida),
+            'RESULTADO':moeda(entrada-saida)}
+
+
+def rentabilidade_page():
+    a,b,c=st.columns([1.1,1,1])
+    placa=a.text_input('PESQUISAR POR PLACA *',max_chars=12,placeholder='ABC1D23',key='rent_placa')
+    ini=b.date_input('DATA INICIAL',value=hoje().replace(day=1),max_value=hoje(),format='DD/MM/YYYY',key='rent_ini')
+    fim=c.date_input('DATA FINAL',value=hoje(),max_value=hoje(),format='DD/MM/YYYY',key='rent_fim')
+    if ini>fim:
+        st.error('A DATA INICIAL NÃO PODE SER POSTERIOR À DATA FINAL.'); return
+    if not placa.strip():
+        st.info('INFORME A PLACA COMPLETA PARA CONSULTAR A RENTABILIDADE DO VEÍCULO.'); return
+    try:
+        r=db.rentabilidade_veiculo(placa,ini,fim)
+    except ErroValidacao as e:
+        st.warning(str(e)); return
+    except Exception:
+        traceback.print_exc()
+        st.error('NÃO FOI POSSÍVEL CONSULTAR A RENTABILIDADE. TENTE NOVAMENTE.'); return
+    v=r['veiculo']
+    placa=v['placa']
+    st.subheader(f"{placa} — {v['marca']} {v['modelo']} • {v['ano']}")
+    identificacao=f"{v['tipo_veiculo']} | {'CADASTRO ATIVO' if v['ativo'] else 'CADASTRO INATIVO'}"
+    periodo=f'PERÍODO: {br(ini)} A {br(fim)}'
+    st.caption(identificacao+'  |  '+periodo)
+    margem=f"{100*r['resultado']/r['entradas']:.2f}%".replace('.',',') if r['entradas'] else '—'
+    a,b,c,d=st.columns(4)
+    a.metric('RECEITAS RECEBIDAS',moeda(r['entradas']))
+    b.metric('DESPESAS REGISTRADAS',moeda(r['saidas']))
+    c.metric('RESULTADO OPERACIONAL',moeda(r['resultado']))
+    d.metric('MARGEM OPERACIONAL',margem)
+    if not r['movimentos']:
+        st.info('NÃO HÁ MOVIMENTOS FINANCEIROS PARA O VEÍCULO NO PERÍODO SELECIONADO.')
+    st.subheader('COMPOSIÇÃO DO RESULTADO')
+    composicao=[{'MOVIMENTO':tipo,'NATUREZA':natureza,'VALOR':moeda(r['totais'][tipo])}
+                for tipo,natureza in MOVIMENTOS_RENTABILIDADE]
+    tabela(composicao,['MOVIMENTO','NATUREZA','VALOR'])
+    if r['mensais']:
+        st.subheader('EVOLUÇÃO MENSAL')
+        tabela([{'MÊS':f"{m['mes'][5:7]}/{m['mes'][:4]}",'RECEITAS':moeda(m['entradas']),
+                 'DESPESAS':moeda(m['saidas']),'RESULTADO':moeda(m['entradas']-m['saidas'])} for m in r['mensais']])
+    st.subheader('MOVIMENTOS DO PERÍODO')
+    movimentos=[_movimento_rentabilidade(placa,m) for m in r['movimentos']]
+    tabela(movimentos,[c for c in COLUNAS_RENTABILIDADE if c!='PLACA'])
+    st.caption(NOTA_RENTABILIDADE)
+    resumo=[f"VEÍCULO: {placa} — {v['marca']} {v['modelo']} • {v['ano']} | {identificacao}",periodo,
+            f"RECEITAS RECEBIDAS: {moeda(r['entradas'])} | DESPESAS REGISTRADAS: {moeda(r['saidas'])}",
+            f"RESULTADO OPERACIONAL: {moeda(r['resultado'])} | MARGEM OPERACIONAL: {margem}"]
+    resumo.extend(f"{a['MOVIMENTO']}: {a['VALOR']}" for a in composicao)
+    resumo.append(f"QUANTIDADE DE MOVIMENTOS: {len(movimentos)}")
+    arquivo=f"rentabilidade_{placa}_{ini.isoformat()}_{fim.isoformat()}"
+    total={'PLACA':placa,'DATA':'','MOVIMENTO':'TOTAL DO PERÍODO','REFERÊNCIA':'','CONTRATO':'','DESCRIÇÃO':periodo,
+           'ENTRADA':moeda(r['entradas']),'SAÍDA':moeda(r['saidas']),'RESULTADO':moeda(r['resultado'])}
+    exportar(f'RENTABILIDADE POR VEÍCULO — {placa}',movimentos+[total],
+             [c for c in COLUNAS_RENTABILIDADE if c!='PLACA'],arquivo,resumo,NOTA_RENTABILIDADE,
+             csv_colunas=COLUNAS_RENTABILIDADE)
+
+
 def relatorios_page():
     header('RELATÓRIOS GERENCIAIS','CONSULTAS, FILTROS E EXPORTAÇÃO EM PDF OU CSV.')
-    tipo=st.selectbox('SELECIONE O RELATÓRIO',['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','RECEBIMENTOS DE MANUTENÇÃO','MULTAS','VISTORIAS','TROCA DE ÓLEO','RESULTADO FINANCEIRO'])
+    tipo=st.selectbox('SELECIONE O RELATÓRIO',['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','RECEBIMENTOS DE MANUTENÇÃO','MULTAS','VISTORIAS','TROCA DE ÓLEO','RESULTADO FINANCEIRO','RENTABILIDADE POR VEÍCULO'])
+    if tipo=='RENTABILIDADE POR VEÍCULO':
+        rentabilidade_page()
+        return
     cols=[]; res=[]; resumo=[]; nota=None
     if tipo=='FROTA':
         s=st.selectbox('SITUAÇÃO',['TODAS','DISPONÍVEL','ALUGADA','EM MANUTENÇÃO','INATIVA']); arr=[r for r in db.frota() if s=='TODAS' or r['situacao']==s]; res=motos_tab(arr); cols=['PLACA','TIPO','MARCA','MODELO','ANO','COR','KM','SITUAÇÃO']
@@ -1168,7 +1254,7 @@ def relatorios_page():
     for s in resumo: st.caption(s)
     tabela(res,cols)
     if nota: st.info(nota)
-    exportar(tipo,res,cols,'relatorio_'+str(['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','RECEBIMENTOS DE MANUTENÇÃO','MULTAS','VISTORIAS','TROCA DE ÓLEO','RESULTADO FINANCEIRO'].index(tipo)),resumo,nota,csv_colunas=COLUNAS_DESPESAS if tipo=='MANUTENÇÃO' else None)
+    exportar(tipo,res,cols,'relatorio_'+str(['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','RECEBIMENTOS DE MANUTENÇÃO','MULTAS','VISTORIAS','TROCA DE ÓLEO','RESULTADO FINANCEIRO','RENTABILIDADE POR VEÍCULO'].index(tipo)),resumo,nota,csv_colunas=COLUNAS_DESPESAS if tipo=='MANUTENÇÃO' else None)
 
 
 def usuarios_page():
@@ -1203,7 +1289,7 @@ with st.sidebar:
     st.markdown(f'**{usuario["nome"]}**')
     st.caption(usuario['perfil'])
     if st.button('SAIR',width='stretch'): st.session_state.clear(); st.rerun()
-    st.caption('SUPERA RENT • V4.4')
+    st.caption('SUPERA RENT • V4.5')
 
 if msg:=st.session_state.pop('flash',None): st.success(msg)
 paginas[st.session_state.pagina]()
