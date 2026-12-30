@@ -13,7 +13,8 @@ import time
 from decimal import Decimal, ROUND_HALF_UP
 from calendar import monthrange
 
-VERSAO_MODULO = "4.3"
+VERSAO_MODULO = "4.4"
+CATEGORIAS_MANUTENCAO = ('PNEUS','PEÇAS','MÃO DE OBRA','TROCA DE ÓLEO','REVISÃO','ELÉTRICA','FUNILARIA / PINTURA','OUTRAS')
 from oleo import TIPOS_VEICULO, STATUS_OLEO, RESPONSAVEIS, situacao_oleo, km_valido
 
 class ErroValidacao(Exception):
@@ -144,6 +145,8 @@ class Database:
           f'''CREATE TABLE IF NOT EXISTS parcelas (id {pk}, locacao_id {fk} NOT NULL REFERENCES locacoes(id), numero INTEGER NOT NULL, vencimento TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>0), cancelada INTEGER NOT NULL DEFAULT 0, UNIQUE(locacao_id,numero))''',
           f'''CREATE TABLE IF NOT EXISTS pagamentos (id {pk}, parcela_id {fk} NOT NULL REFERENCES parcelas(id), data TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>0), forma TEXT NOT NULL, observacoes TEXT, usuario TEXT NOT NULL, estornado INTEGER NOT NULL DEFAULT 0)''',
           f'''CREATE TABLE IF NOT EXISTS manutencoes (id {pk}, moto_id {fk} NOT NULL REFERENCES motos(id), abertura TEXT NOT NULL, fechamento TEXT, km INTEGER NOT NULL, descricao TEXT NOT NULL, fornecedor TEXT, custo INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL CHECK(status IN ('ABERTA','CONCLUÍDA')), bloqueia INTEGER NOT NULL DEFAULT 1)''',
+          f'''CREATE TABLE IF NOT EXISTS pagamentos_manutencao (id {pk}, manutencao_id {fk} NOT NULL REFERENCES manutencoes(id), locacao_id {fk} NOT NULL REFERENCES locacoes(id), data TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>0), forma TEXT NOT NULL, observacoes TEXT, usuario TEXT NOT NULL, estornado INTEGER NOT NULL DEFAULT 0)''',
+          'CREATE INDEX IF NOT EXISTS ix_pag_manutencao ON pagamentos_manutencao(manutencao_id)',
           f'''CREATE TABLE IF NOT EXISTS multas (id {pk}, moto_id {fk} NOT NULL REFERENCES motos(id), locacao_id {fk} REFERENCES locacoes(id), data_infracao TEXT NOT NULL, vencimento TEXT, protocolo TEXT, descricao TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>0), valor_pago INTEGER NOT NULL DEFAULT 0, data_pagamento TEXT, reembolso INTEGER NOT NULL DEFAULT 0, data_reembolso TEXT, observacoes TEXT)''',
           f'''CREATE TABLE IF NOT EXISTS auditoria (id {pk}, usuario TEXT NOT NULL, acao TEXT NOT NULL, detalhe TEXT NOT NULL, criado_em TEXT NOT NULL)''',
           "CREATE UNIQUE INDEX IF NOT EXISTS ux_locacao_ativa_moto ON locacoes(moto_id) WHERE status='ATIVA'",
@@ -171,6 +174,7 @@ class Database:
             migrations={
                 'motos': {'tipo_veiculo':"TEXT NOT NULL DEFAULT 'MOTO' CHECK(tipo_veiculo IN ('MOTO','CARRO'))"},
                 'clientes': {'rg':"TEXT NOT NULL DEFAULT ''",'nacionalidade':"TEXT NOT NULL DEFAULT ''",'estado_civil':"TEXT NOT NULL DEFAULT ''",'profissao':"TEXT NOT NULL DEFAULT ''",**{k:"TEXT NOT NULL DEFAULT ''" for k in ('cep','logradouro','numero_endereco','complemento','bairro','cidade','uf')}},
+                'manutencoes': {'categoria':"TEXT NOT NULL DEFAULT 'OUTRAS'", 'locacao_id':f'{fk} REFERENCES locacoes(id)', 'valor_venda':'BIGINT NOT NULL DEFAULT 0 CHECK(valor_venda>=0)', 'vencimento_repasse':"TEXT NOT NULL DEFAULT ''"},
                 'locacoes': {'tipo_contrato':"TEXT NOT NULL DEFAULT 'LEGADO'",'prazo_minimo_fim':"TEXT NOT NULL DEFAULT ''",'valor_residual':'INTEGER NOT NULL DEFAULT 0','contrato_json':"TEXT NOT NULL DEFAULT ''",'numero_contrato':'BIGINT CHECK(numero_contrato>0)'},
             }
             for tabela, colunas in migrations.items():
@@ -182,6 +186,8 @@ class Database:
                     for col, definicao in colunas.items():
                         if col not in existentes:
                             self.q(c,f'ALTER TABLE {tabela} ADD COLUMN {col} {definicao}')
+
+            self.q(c,'CREATE INDEX IF NOT EXISTS ix_manutencoes_locacao ON manutencoes(locacao_id)')
 
             # V4.2: código de contrato público separado do ID interno.
             # Preserve exatamente a numeração anterior e seus vínculos.
@@ -416,6 +422,8 @@ class Database:
             self.lock(c,'motos',l['moto_id'])
             if self.one(c,'SELECT pg.id FROM pagamentos pg JOIN parcelas p ON p.id=pg.parcela_id WHERE p.locacao_id=? AND pg.estornado=0 LIMIT 1',(id_,)):
                 raise ErroValidacao('EXISTEM PAGAMENTOS ATIVOS. ESTORNE-OS ANTES DO CANCELAMENTO.')
+            if self.one(c,'SELECT id FROM manutencoes WHERE locacao_id=? LIMIT 1',(id_,)):
+                raise ErroValidacao('EXISTEM DESPESAS DE MANUTENÇÃO VINCULADAS. REVISE OS REPASSES E ESTORNE EVENTUAIS RECEBIMENTOS ANTES DE CANCELAR.')
             self.q(c,'UPDATE parcelas SET cancelada=1 WHERE locacao_id=?',(id_,))
             self.update(c,'locacoes',id_,dict(status='CANCELADA',fim=str(hoje())))
             self.audit(c,autor,'CANCELAR LOCAÇÃO',f"CONTRATO Nº {l['numero_contrato']:06d}")
@@ -457,28 +465,106 @@ class Database:
             self.update(c,'pagamentos',id_,dict(estornado=1))
             self.audit(c,autor,'ESTORNAR PAGAMENTO',f'PAGAMENTO Nº {id_}')
 
-    def abrir_manutencao(self,autor,moto_id,data,km,descricao,fornecedor,custo,bloqueia):
-        if not caixa(descricao) or custo<0 or data>hoje(): raise ErroValidacao('PREENCHA DESCRIÇÃO E CUSTO VÁLIDO.')
+    def _dados_repasse(self,c,moto_id,abertura,locacao_id,valor_venda,vencimento):
+        if locacao_id is None:
+            if valor_venda or vencimento:
+                raise ErroValidacao('INFORME O LOCATÁRIO PARA CADASTRAR UMA COBRANÇA.')
+            return dict(locacao_id=None,valor_venda=0,vencimento_repasse='')
+        l=self.lock(c,'locacoes',locacao_id)
+        if not l or l['moto_id']!=moto_id or l['status']=='CANCELADA' or l['inicio']>str(abertura):
+            raise ErroValidacao('SELECIONE UM CONTRATO VÁLIDO DESTE VEÍCULO, INICIADO ATÉ A DATA DA DESPESA.')
+        if not valor_venda>0 or not isinstance(vencimento,dt.date) or str(vencimento)<str(abertura):
+            raise ErroValidacao('INFORME VALOR DE VENDA POSITIVO E VENCIMENTO IGUAL OU POSTERIOR À DATA DA DESPESA.')
+        return dict(locacao_id=locacao_id,valor_venda=valor_venda,vencimento_repasse=str(vencimento))
+
+    def abrir_manutencao(self,autor,moto_id,data,km,descricao,fornecedor,custo,bloqueia,*,categoria='OUTRAS',locacao_id=None,valor_venda=0,vencimento=None,concluir=False):
+        if not caixa(descricao) or custo<0 or data>hoje() or km<0:
+            raise ErroValidacao('PREENCHA DESCRIÇÃO, QUILOMETRAGEM, DATA E CUSTO VÁLIDOS.')
+        if categoria not in CATEGORIAS_MANUTENCAO:
+            raise ErroValidacao('CATEGORIA INVÁLIDA.')
         with self.con(write=True) as c:
+            repasse=self._dados_repasse(c,moto_id,data,locacao_id,valor_venda,vencimento)
             m=self.lock(c,'motos',moto_id)
-            if not m or km<m['km']: raise ErroValidacao('VEÍCULO OU KM INVÁLIDO.')
+            if not m or (not concluir and km<m['km']): raise ErroValidacao('VEÍCULO OU KM INVÁLIDO.')
+            bloqueia=bool(bloqueia) and not concluir
             if bloqueia and self.one(c,"SELECT id FROM locacoes WHERE moto_id=? AND status='ATIVA'",(moto_id,)):
                 raise ErroValidacao('VEÍCULO ALUGADO. ENCERRE A LOCAÇÃO OU REGISTRE MANUTENÇÃO SEM BLOQUEIO.')
-            id_=self.insert(c,'manutencoes',dict(moto_id=moto_id,abertura=str(data),km=km,descricao=caixa(descricao),fornecedor=caixa(fornecedor),custo=custo,status='ABERTA',bloqueia=int(bloqueia)))
-            self.update(c,'motos',moto_id,dict(km=km))
-            self.audit(c,autor,'ABRIR MANUTENÇÃO',f'ORDEM Nº {id_}')
+            id_=self.insert(c,'manutencoes',dict(moto_id=moto_id,abertura=str(data),fechamento=str(data) if concluir else None,km=km,descricao=caixa(descricao),fornecedor=caixa(fornecedor),categoria=categoria,custo=custo,status='CONCLUÍDA' if concluir else 'ABERTA',bloqueia=int(bloqueia),**repasse))
+            self.update(c,'motos',moto_id,dict(km=max(km,m['km'])))
+            self.audit(c,autor,'CADASTRAR DESPESA' if concluir else 'ABRIR MANUTENÇÃO',f'ORDEM Nº {id_}; CUSTO {moeda(custo)}; REPASSE {moeda(valor_venda)}; LOCAÇÃO {locacao_id or "NÃO VINCULADA"}')
             return id_
 
     def fechar_manutencao(self,autor,id_,data,custo):
         with self.con(write=True) as c:
             o=self.lock(c,'manutencoes',id_)
             if not o or o['status']!='ABERTA' or str(data)<o['abertura'] or custo<0 or data>hoje(): raise ErroValidacao('VERIFIQUE ORDEM, DATA E CUSTO.')
+            # A cobrança só fica disponível após a conclusão.
             self.lock(c,'motos',o['moto_id'])
             self.update(c,'manutencoes',id_,dict(fechamento=str(data),custo=custo,status='CONCLUÍDA'))
-            self.audit(c,autor,'CONCLUIR MANUTENÇÃO',f'ORDEM Nº {id_}')
+            self.audit(c,autor,'CONCLUIR MANUTENÇÃO',f'ORDEM Nº {id_}; CUSTO FINAL {moeda(custo)}')
+
+    def editar_despesa_manutencao(self,autor,id_,custo,categoria,descricao,fornecedor,locacao_id,valor_venda,vencimento):
+        if custo<0 or not caixa(descricao) or categoria not in CATEGORIAS_MANUTENCAO:
+            raise ErroValidacao('VERIFIQUE CUSTO, CATEGORIA E DESCRIÇÃO.')
+        with self.con(write=True) as c:
+            ref=self.one(c,'SELECT moto_id,abertura FROM manutencoes WHERE id=?',(id_,))
+            if not ref: raise ErroValidacao('DESPESA NÃO ENCONTRADA.')
+            repasse=self._dados_repasse(c,ref['moto_id'],ref['abertura'],locacao_id,valor_venda,vencimento)
+            o=self.lock(c,'manutencoes',id_)
+            if self._total_manutencao(c,id_) and (o['locacao_id']!=locacao_id or o['valor_venda']!=valor_venda):
+                raise ErroValidacao('ESTORNE OS RECEBIMENTOS ATIVOS ANTES DE ALTERAR O LOCATÁRIO OU VALOR DE VENDA.')
+            self.update(c,'manutencoes',id_,dict(custo=custo,categoria=categoria,descricao=caixa(descricao),fornecedor=caixa(fornecedor),**repasse))
+            self.audit(c,autor,'EDITAR DESPESA DE MANUTENÇÃO',f'ORDEM Nº {id_}; CUSTO {moeda(o["custo"])} → {moeda(custo)}; REPASSE {moeda(o["valor_venda"])} → {moeda(valor_venda)}; LOCAÇÃO {o["locacao_id"]} → {locacao_id}; VENCIMENTO {o["vencimento_repasse"]} → {repasse["vencimento_repasse"]}')
+
+    def _total_manutencao(self,c,id_):
+        return self.one(c,'SELECT COALESCE(SUM(valor),0) n FROM pagamentos_manutencao WHERE manutencao_id=? AND estornado=0',(id_,))['n']
 
     def manutencoes(self):
-        return self.read('SELECT t.*,m.placa,m.modelo FROM manutencoes t JOIN motos m ON m.id=t.moto_id ORDER BY t.id DESC')
+        rows=self.read("""SELECT t.*,m.placa,m.modelo,m.tipo_veiculo,l.numero_contrato,c.nome AS cliente,c.cpf,
+            COALESCE((SELECT SUM(g.valor) FROM pagamentos_manutencao g WHERE g.manutencao_id=t.id AND g.estornado=0),0) recebido
+            FROM manutencoes t JOIN motos m ON m.id=t.moto_id LEFT JOIN locacoes l ON l.id=t.locacao_id
+            LEFT JOIN clientes c ON c.id=l.cliente_id ORDER BY t.id DESC""")
+        hoje_str=str(hoje())
+        for r in rows:
+            atribuido=r['locacao_id'] is not None
+            concluido=r['status']=='CONCLUÍDA'
+            r['responsavel']='LOCATÁRIO' if atribuido else 'LOCADORA'
+            r['margem_prevista']=r['valor_venda']-r['custo'] if atribuido else None
+            r['resultado_recebido']=r['recebido']-r['custo'] if atribuido and concluido else None
+            r['saldo']=max(0,r['valor_venda']-r['recebido']) if atribuido and concluido else 0
+            r['situacao_cobranca']=('NÃO SE APLICA' if not atribuido else 'AGUARDANDO CONCLUSÃO' if not concluido else 'PAGA' if not r['saldo'] else 'VENCIDA' if r['vencimento_repasse']<hoje_str else 'PARCIAL' if r['recebido'] else 'A VENCER')
+        return rows
+
+    def receber_manutencao(self,autor,id_,data,valor,forma,observacoes=''):
+        if valor<=0 or data>hoje() or not caixa(forma):
+            raise ErroValidacao('INFORME VALOR POSITIVO, FORMA E DATA NÃO FUTURA.')
+        with self.con(write=True) as c:
+            o=self.lock(c,'manutencoes',id_)
+            if not o or not o['locacao_id'] or o['status']!='CONCLUÍDA':
+                raise ErroValidacao('NÃO EXISTE COBRANÇA DE MANUTENÇÃO CONCLUÍDA PARA ESTA DESPESA.')
+            if str(data)<o['fechamento']:
+                raise ErroValidacao('A DATA DO RECEBIMENTO NÃO PODE SER ANTERIOR À CONCLUSÃO.')
+            if valor>o['valor_venda']-self._total_manutencao(c,id_):
+                raise ErroValidacao('PAGAMENTO SUPERIOR AO SALDO DA COBRANÇA.')
+            pg=self.insert(c,'pagamentos_manutencao',dict(manutencao_id=id_,locacao_id=o['locacao_id'],data=str(data),valor=valor,forma=caixa(forma),observacoes=caixa(observacoes),usuario=autor))
+            self.audit(c,autor,'RECEBER MANUTENÇÃO',f'ORDEM Nº {id_}; RECEBIMENTO Nº {pg}; {moeda(valor)}')
+            return pg
+
+    def pagamentos_manutencao(self):
+        return self.read("""SELECT g.*,t.descricao,m.placa,l.numero_contrato,c.nome AS cliente,c.cpf
+            FROM pagamentos_manutencao g JOIN manutencoes t ON t.id=g.manutencao_id
+            JOIN motos m ON m.id=t.moto_id JOIN locacoes l ON l.id=g.locacao_id JOIN clientes c ON c.id=l.cliente_id
+            ORDER BY g.data DESC,g.id DESC""")
+
+    def estornar_manutencao(self,autor,id_):
+        with self.con(write=True) as c:
+            ref=self.one(c,'SELECT manutencao_id FROM pagamentos_manutencao WHERE id=?',(id_,))
+            if not ref: raise ErroValidacao('RECEBIMENTO NÃO ENCONTRADO.')
+            self.lock(c,'manutencoes',ref['manutencao_id'])
+            pg=self.lock(c,'pagamentos_manutencao',id_)
+            if pg['estornado']: raise ErroValidacao('RECEBIMENTO JÁ ESTORNADO.')
+            self.update(c,'pagamentos_manutencao',id_,dict(estornado=1))
+            self.audit(c,autor,'ESTORNAR RECEBIMENTO DE MANUTENÇÃO',f'RECEBIMENTO Nº {id_}; ORDEM Nº {ref["manutencao_id"]}; {moeda(pg["valor"])}')
 
     def criar_multa(self,autor,moto_id,locacao_id,data,vencimento,protocolo,descricao,valor,observacoes):
         if valor<=0 or not caixa(descricao) or data>hoje() or (vencimento and vencimento<data): raise ErroValidacao('VERIFIQUE DESCRIÇÃO, VALOR E VENCIMENTO.')

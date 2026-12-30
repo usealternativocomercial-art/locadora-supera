@@ -7,7 +7,7 @@ import traceback
 import pandas as pd
 import streamlit as st
 import db as banco_modulo
-from db import Database, ErroValidacao, caixa, digitos, placa_normalizada, centavos, moeda, br, hoje, data_periodo
+from db import Database, ErroValidacao, caixa, digitos, placa_normalizada, centavos, moeda, br, hoje, data_periodo, CATEGORIAS_MANUTENCAO
 from relatorios import pdf_tabela
 from marca import LOGO_PATH, logo_bytes
 from contratos import (TIPOS, CONVENCIONAL, PROMESSA, RAZAO_SOCIAL, CNPJ, ENDERECO_PADRAO, CIDADE_PADRAO, ENCARGOS, prazo_final, vencimentos_periodo, gerar_contrato_pdf)
@@ -22,16 +22,16 @@ def mostrar_logo(posicao='modulo'):
             st.markdown('**SUPERA RENT** — LOCAÇÃO DE VEÍCULOS')
 
 
-if getattr(banco_modulo,'VERSAO_MODULO',None)!='4.3':
+if getattr(banco_modulo,'VERSAO_MODULO',None)!='4.4':
     mostrar_logo('login')
-    st.error('VERSÃO DO BANCO INCOMPATÍVEL. CONFIRA O db.py DA V4.3 NO GITHUB E USE MANAGE APP → REBOOT APP.')
+    st.error('VERSÃO DO BANCO INCOMPATÍVEL. CONFIRA O db.py DA V4.4 NO GITHUB E USE MANAGE APP → REBOOT APP.')
     st.stop()
 try:
     from integracoes import CAMPOS_ENDERECO, UF_BR, validar_cpf, validar_cep, buscar_cep, consultar_nome, executar_scpc, prazo_retencao, montar_endereco
     from oleo import TIPOS_VEICULO, STATUS_OLEO, REGRAS_OLEO, RESPONSAVEIS, MAX_KM
     from vistorias import TIPOS_VISTORIA, checklist_veiculo, CONDICOES, COMBUSTIVEL, FOTO_EXT, VIDEO_EXT, MB, MAX_FOTO, MAX_VIDEO, MAX_TOTAL, MAX_ARQUIVOS, agora_local, tamanho_mb, uploads_para_anexos
 except ImportError:
-    st.error('ARQUIVOS integracoes.py, oleo.py E vistorias.py DA V4.3 NÃO ENCONTRADO OU DESATUALIZADO. CONFIRA O GITHUB E REINICIE O APP.')
+    st.error('ARQUIVOS integracoes.py, oleo.py E vistorias.py DA V4.4 NÃO ENCONTRADO OU DESATUALIZADO. CONFIRA O GITHUB E REINICIE O APP.')
     st.stop()
 
 def config(k, default=''):
@@ -73,7 +73,7 @@ def conectar(url, versao):
     return obj
 
 try:
-    db=conectar(URL, "4.3")
+    db=conectar(URL, "4.4")
     if not db.possui_usuarios():
         u,p=config('ADMIN_USER'),config('ADMIN_PASSWORD')
         if not u or not p:
@@ -142,8 +142,8 @@ def tabela(registros,colunas=None):
         st.info('NENHUM REGISTRO ENCONTRADO.')
 
 
-def exportar(titulo, registros, colunas, key, resumo=None, nota=None):
-    df=pd.DataFrame(registros,columns=colunas)
+def exportar(titulo, registros, colunas, key, resumo=None, nota=None, csv_colunas=None):
+    df=pd.DataFrame(registros,columns=csv_colunas or colunas)
     a,b=st.columns(2)
     a.download_button('EXPORTAR CSV', df.to_csv(index=False,sep=';').encode('utf-8-sig'),file_name=key+'.csv',mime='text/csv',key='csv_'+key,width='stretch')
     b.download_button('GERAR RELATÓRIO PDF',pdf_tabela(EMPRESA,titulo,colunas,registros,resumo,nota),file_name=key+'.pdf',mime='application/pdf',key='pdf_'+key,width='stretch')
@@ -179,9 +179,45 @@ def pag_tab(rows):
     return [{'COMPROVANTE':r['id'],'CONTRATO':f"#{r['numero_contrato']:06d}",'PARCELA':r['numero'],'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'DATA':br(r['data']),'VALOR':moeda(r['valor']),'FORMA':r['forma'],'SITUAÇÃO':'ESTORNADO' if r['estornado'] else 'RECEBIDO'} for r in rows]
 
 
-def manut_tab(rows):
-    return [{'ORDEM':r['id'],'PLACA':r['placa'],'ABERTURA':br(r['abertura']),'CONCLUSÃO':br(r['fechamento']),'DESCRIÇÃO':r['descricao'],'FORNECEDOR':r['fornecedor'],'KM':r['km'],'CUSTO':moeda(r['custo']),'SITUAÇÃO':r['status']} for r in rows]
+COLUNAS_DESPESAS=['ORDEM','PLACA','TIPO','CATEGORIA','ABERTURA','CONCLUSÃO','DESCRIÇÃO','FORNECEDOR','KM','RESPONSÁVEL','LOCATÁRIO','CONTRATO','CUSTO','VENDA','MARGEM BRUTA','RECEBIDO','SALDO','RESULTADO RECEBIDO - CUSTO','VENCIMENTO','COBRANÇA','SITUAÇÃO']
+COLUNAS_REL_DESPESAS=['ORDEM / STATUS','VEÍCULO / KM','DATAS (ABERT. / CONCL.)','SERVIÇO / PRESTADOR','RESPONSÁVEL / CONTRATO','CUSTO','VENDA','MARGEM BRUTA','RECEBIDO','SALDO','COBRANÇA / VENCIMENTO']
+COLUNAS_COBRANCAS=['ORDEM','PLACA','LOCATÁRIO','CONTRATO','DESCRIÇÃO','VENCIMENTO','VENDA','RECEBIDO','SALDO','COBRANÇA']
+COLUNAS_PAG_MANUT=['COMPROVANTE','ORDEM','CONTRATO','LOCATÁRIO','PLACA','DATA','VALOR','FORMA','SITUAÇÃO']
 
+def manut_tab(rows):
+    return [{'ORDEM':r['id'],'PLACA':r['placa'],'TIPO':r['tipo_veiculo'],'CATEGORIA':r['categoria'],'ABERTURA':br(r['abertura']),'CONCLUSÃO':br(r['fechamento']),'DESCRIÇÃO':r['descricao'],'FORNECEDOR':r['fornecedor'],'KM':r['km'],'RESPONSÁVEL':r['responsavel'],'LOCATÁRIO':r['cliente'] or '—','CONTRATO':f"#{r['numero_contrato']:06d}" if r['numero_contrato'] is not None else '—','CUSTO':moeda(r['custo']),'VENDA':moeda(r['valor_venda']) if r['locacao_id'] else '—','MARGEM BRUTA':moeda(r['margem_prevista']) if r['margem_prevista'] is not None else '—','RECEBIDO':moeda(r['recebido']) if r['locacao_id'] else '—','SALDO':moeda(r['saldo']) if r['locacao_id'] and r['status']=='CONCLUÍDA' else '—','RESULTADO RECEBIDO - CUSTO':moeda(r['resultado_recebido']) if r['resultado_recebido'] is not None else '—','VENCIMENTO':br(r['vencimento_repasse']),'COBRANÇA':r['situacao_cobranca'],'SITUAÇÃO':r['status']} for r in rows]
+
+def manut_rel_tab(rows):
+    res=manut_tab(rows)
+    for r in res:
+        r.update({'ORDEM / STATUS':f"#{r['ORDEM']} | {r['SITUAÇÃO']}",'VEÍCULO / KM':f"{r['PLACA']} | {r['TIPO']} | {r['KM']} KM",'DATAS (ABERT. / CONCL.)':f"{r['ABERTURA']} / {r['CONCLUSÃO'] or '—'}",'SERVIÇO / PRESTADOR':f"{r['CATEGORIA']} | {r['DESCRIÇÃO']} | {r['FORNECEDOR'] or '—'}",'RESPONSÁVEL / CONTRATO':f"{r['RESPONSÁVEL']} | {r['LOCATÁRIO']} | {r['CONTRATO']}",'COBRANÇA / VENCIMENTO':f"{r['COBRANÇA']} | {r['VENCIMENTO'] or '—'}"})
+    return res
+
+def pag_manut_tab(rows):
+    return [{'COMPROVANTE':f"M-{r['id']}",'ORDEM':r['manutencao_id'],'CONTRATO':f"#{r['numero_contrato']:06d}",'LOCATÁRIO':r['cliente'],'PLACA':r['placa'],'DATA':br(r['data']),'VALOR':moeda(r['valor']),'FORMA':r['forma'],'SITUAÇÃO':'ESTORNADO' if r['estornado'] else 'RECEBIDO'} for r in rows]
+
+def resumo_manutencao(rows):
+    concluidas=[r for r in rows if r['status']=='CONCLUÍDA']
+    rep=[r for r in concluidas if r['locacao_id']]
+    custo=sum(r['custo'] for r in concluidas)
+    custo_repassado=sum(r['custo'] for r in rep)
+    venda=sum(r['valor_venda'] for r in rep)
+    recebido=sum(r['recebido'] for r in rep)
+    return {'custo':custo,'custo_locadora':custo-custo_repassado,'custo_repassado':custo_repassado,'venda':venda,'margem':venda-custo_repassado,'recebido':recebido,'saldo':sum(r['saldo'] for r in rep),'resultado_recebido':recebido-custo_repassado,'estimado':sum(r['custo'] for r in rows if r['status']=='ABERTA')}
+
+def metricas_manutencao(rows):
+    r=resumo_manutencao(rows)
+    a,b,c,d=st.columns(4)
+    a.metric('CUSTOS CONCLUÍDOS',moeda(r['custo']))
+    b.metric('CUSTO DA LOCADORA (SEM REPASSE)',moeda(r['custo_locadora']))
+    c.metric('VALOR COBRADO DO LOCATÁRIO',moeda(r['venda']))
+    d.metric('MARGEM BRUTA PREVISTA DOS REPASSES',moeda(r['margem']))
+    a,b,c,d=st.columns(4)
+    a.metric('RECEBIDO DOS LOCATÁRIOS',moeda(r['recebido']))
+    b.metric('SALDO A RECEBER',moeda(r['saldo']))
+    c.metric('RECEBIDO MENOS CUSTO DOS REPASSES',moeda(r['resultado_recebido']))
+    d.metric('ORDENS ABERTAS (ESTIMATIVA)',moeda(r['estimado']))
+    st.caption('MARGEM BRUTA = VENDA − CUSTO. RESULTADO DO REPASSE = RECEBIMENTOS NÃO ESTORNADOS − CUSTO. ORDENS ABERTAS NÃO GERAM COBRANÇA ATÉ A CONCLUSÃO.')
 
 def multa_tab(rows):
     return [{'MULTA':r['id'],'PLACA':r['placa'],'LOCATÁRIO':r['cliente'] or 'NÃO VINCULADO','CONTRATO':f"#{r['numero_contrato']:06d}" if r['numero_contrato'] is not None else '—','INFRAÇÃO':br(r['data_infracao']),'VENCIMENTO':br(r['vencimento']),'DESCRIÇÃO':r['descricao'],'VALOR':moeda(r['valor']),'PAGO':moeda(r['valor_pago']),'REEMBOLSO':moeda(r['reembolso']),'SITUAÇÃO':'QUITADA' if r['valor_pago']>=r['valor'] else 'PENDENTE'} for r in rows]
@@ -214,11 +250,11 @@ def dashboard():
     cols[3].metric('EM MANUTENÇÃO',cont('EM MANUTENÇÃO'))
     painel_oleo()
     if ADMIN:
-        p=db.parcelas(); g=db.pagamentos(); data=hoje(); inicio=str(data.replace(day=1)); fim=str(data)
+        p=db.parcelas(); g=db.pagamentos()+db.pagamentos_manutencao(); cobrancas=db.manutencoes(); data=hoje(); inicio=str(data.replace(day=1)); fim=str(data)
         cols=st.columns(4)
         cols[0].metric('RECEBIDO NO MÊS',moeda(sum(r['valor'] for r in g if not r['estornado'] and inicio<=r['data']<=fim)))
-        cols[1].metric('SALDO A RECEBER',moeda(sum(r['saldo'] for r in p)))
-        cols[2].metric('SALDO EM ATRASO',moeda(sum(r['saldo'] for r in p if r['situacao']=='VENCIDA')))
+        cols[1].metric('SALDO A RECEBER',moeda(sum(r['saldo'] for r in p)+sum(r['saldo'] for r in cobrancas)))
+        cols[2].metric('SALDO EM ATRASO',moeda(sum(r['saldo'] for r in p if r['situacao']=='VENCIDA')+sum(r['saldo'] for r in cobrancas if r['situacao_cobranca']=='VENCIDA')))
         cols[3].metric('PARCELAS VENCIDAS',sum(r['situacao']=='VENCIDA' for r in p))
     a,b=st.columns([1,2])
     with a:
@@ -234,6 +270,8 @@ def dashboard():
     if ADMIN:
         st.subheader('VENCIMENTOS NOS PRÓXIMOS 7 DIAS')
         tabela(parcelas_tab([r for r in p if r['saldo']>0 and fim<=r['vencimento']<=str(data+dt.timedelta(days=7))]))
+        st.subheader('COBRANÇAS DE MANUTENÇÃO VENCIDAS OU A VENCER EM 7 DIAS')
+        tabela(manut_tab([r for r in cobrancas if r['saldo']>0 and r['vencimento_repasse']<=str(data+dt.timedelta(days=7))]),COLUNAS_COBRANCAS)
 
 
 def form_moto(r=None):
@@ -664,10 +702,10 @@ def locacoes_page():
 
 
 def financeiro_page():
-    header('FINANCEIRO','CONTROLE SEMANAL DE COBRANÇAS, RECEBIMENTOS E INADIMPLÊNCIA.')
-    p=db.parcelas(); g=db.pagamentos()
-    a,b,c=st.columns(3); a.metric('TOTAL A RECEBER',moeda(sum(r['saldo'] for r in p))); b.metric('EM ATRASO',moeda(sum(r['saldo'] for r in p if r['situacao']=='VENCIDA'))); c.metric('TOTAL RECEBIDO',moeda(sum(r['valor'] for r in g if not r['estornado'])))
-    t1,t2,t3=st.tabs(['PARCELAS E DÉBITOS','REGISTRAR RECEBIMENTO','RECEBIMENTOS E ESTORNOS'])
+    header('FINANCEIRO','LOCAÇÕES E DESPESAS REPASSADAS: COBRANÇAS, RECEBIMENTOS E INADIMPLÊNCIA.')
+    p=db.parcelas(); g=db.pagamentos(); m=db.manutencoes(); gm=db.pagamentos_manutencao()
+    a,b,c=st.columns(3); a.metric('TOTAL A RECEBER',moeda(sum(r['saldo'] for r in p)+sum(r['saldo'] for r in m))); b.metric('EM ATRASO',moeda(sum(r['saldo'] for r in p if r['situacao']=='VENCIDA')+sum(r['saldo'] for r in m if r['situacao_cobranca']=='VENCIDA'))); c.metric('TOTAL RECEBIDO',moeda(sum(r['valor'] for r in g+gm if not r['estornado'])))
+    t1,t2,t3,t4=st.tabs(['PARCELAS E DÉBITOS','REGISTRAR RECEBIMENTO','RECEBIMENTOS E ESTORNOS','COBRANÇAS DE MANUTENÇÃO'])
     with t1:
         a,b=st.columns(2); termo=a.text_input('PESQUISAR POR CONTRATO, CPF/CNPJ, LOCATÁRIO OU PLACA',key='busca_fin'); sit=b.selectbox('SITUAÇÃO',['TODAS','A VENCER','VENCIDA','PARCIAL','PAGA','CANCELADA'])
         a,b=st.columns(2); ini=a.date_input('VENCIMENTO INICIAL',value=None,format='DD/MM/YYYY'); fim=b.date_input('VENCIMENTO FINAL',value=None,format='DD/MM/YYYY')
@@ -692,26 +730,138 @@ def financeiro_page():
                 if st.button('ESTORNAR',disabled=not confirma): op(lambda:db.estornar(AUTOR,r['id']),'RECEBIMENTO ESTORNADO COM SUCESSO.')
 
 
+    with t4:
+        financeiro_manutencao(m,gm)
+
+
+def financeiro_manutencao(rows,pagamentos):
+    st.subheader('COBRANÇAS DE MANUTENÇÃO')
+    st.caption('PAGAMENTOS DAS DESPESAS REPASSADAS AO LOCATÁRIO, INDEPENDENTES DAS PARCELAS DO ALUGUEL.')
+    a,b=st.columns(2)
+    termo=a.text_input('PESQUISAR POR PLACA, CPF/CNPJ, LOCATÁRIO OU CONTRATO',key='busca_fin_manut')
+    sit=b.selectbox('SITUAÇÃO DA COBRANÇA',['TODAS','A VENCER','VENCIDA','PARCIAL','PAGA'],key='sit_fin_manut')
+    arr=busca([r for r in rows if r['status']=='CONCLUÍDA' and r['locacao_id']],termo,['placa','cliente','cpf','numero_contrato','descricao'])
+    tabela(manut_tab([r for r in arr if sit=='TODAS' or r['situacao_cobranca']==sit]),COLUNAS_COBRANCAS)
+    st.subheader('REGISTRAR RECEBIMENTO DE MANUTENÇÃO')
+    r=select_reg('DESPESA EM ABERTO',[r for r in arr if r['saldo']>0],lambda r:f"ORDEM #{r['id']} | {r['placa']} | {r['cliente']} | {r['descricao']} | SALDO {moeda(r['saldo'])}",'baixa_manut')
+    if r:
+        a,b,c=st.columns(3)
+        a.metric('VALOR DA COBRANÇA',moeda(r['valor_venda'])); b.metric('JÁ RECEBIDO',moeda(r['recebido'])); c.metric('SALDO DA COBRANÇA',moeda(r['saldo']))
+        with st.form('recebe_manut_'+str(r['id']),clear_on_submit=True):
+            a,b,c=st.columns(3)
+            val=a.number_input('VALOR RECEBIDO DA MANUTENÇÃO (R$)',min_value=0.01,max_value=r['saldo']/100,value=r['saldo']/100,step=0.01,format='%.2f')
+            data=b.date_input('DATA DO RECEBIMENTO DA MANUTENÇÃO',value=hoje(),min_value=datas(r['fechamento']),max_value=hoje(),format='DD/MM/YYYY')
+            forma=c.selectbox('FORMA DE PAGAMENTO DA MANUTENÇÃO',['PIX','DINHEIRO','TRANSFERÊNCIA','CARTÃO','BOLETO','OUTROS'])
+            obs=st.text_area('OBSERVAÇÕES DO RECEBIMENTO')
+            salvar=st.form_submit_button('REGISTRAR BAIXA DA MANUTENÇÃO',type='primary',width='stretch')
+        if salvar: op(lambda:db.receber_manutencao(AUTOR,r['id'],data,centavos(val),forma,obs),'RECEBIMENTO DE MANUTENÇÃO REGISTRADO COM SUCESSO.')
+    else: st.info('NENHUMA COBRANÇA DE MANUTENÇÃO EM ABERTO ENCONTRADA.')
+    st.divider()
+    st.subheader('HISTÓRICO DE RECEBIMENTOS DE MANUTENÇÃO')
+    hist=busca(pagamentos,termo,['placa','cliente','cpf','numero_contrato','descricao'])
+    tabela(pag_manut_tab(hist),COLUNAS_PAG_MANUT)
+    pg=select_reg('RECEBIMENTO DE MANUTENÇÃO',[r for r in hist if not r['estornado']],lambda r:f"M-{r['id']} | #{r['numero_contrato']:06d} | {r['cliente']} | {br(r['data'])} | {moeda(r['valor'])}",'pg_manut_sel')
+    if pg:
+        rec=[{'CAMPO':k,'INFORMAÇÃO':v} for k,v in [('COMPROVANTE',f"M-{pg['id']}"),('LOCATÁRIO',pg['cliente']),('PLACA',pg['placa']),('CONTRATO',f"{pg['numero_contrato']:06d}"),('ORDEM DE MANUTENÇÃO',pg['manutencao_id']),('DATA',br(pg['data'])),('VALOR RECEBIDO',moeda(pg['valor'])),('FORMA',pg['forma'])]]
+        st.download_button('GERAR RECIBO DE MANUTENÇÃO (PDF)',pdf_tabela(EMPRESA,'RECIBO DE PAGAMENTO DE MANUTENÇÃO',['CAMPO','INFORMAÇÃO'],rec),file_name=f"recibo_manutencao_{pg['id']}.pdf",mime='application/pdf',key='recibo_manut')
+        with st.expander('ESTORNAR RECEBIMENTO DE MANUTENÇÃO'):
+            confirma=st.checkbox('CONFIRMO O ESTORNO DA MANUTENÇÃO. O SALDO DA COBRANÇA SERÁ RESTABELECIDO.',key='est_manut_conf_'+str(pg['id']))
+            if st.button('ESTORNAR RECEBIMENTO DE MANUTENÇÃO',disabled=not confirma,key='estornar_manut'): op(lambda:db.estornar_manutencao(AUTOR,pg['id']),'RECEBIMENTO DE MANUTENÇÃO ESTORNADO.')
+
+
+def campos_repasse(moto_id,abertura,locs,custo,prefixo,r=None):
+    r=r or {}
+    responsavel=st.radio('RESPONSÁVEL PELA DESPESA',['LOCADORA','LOCATÁRIO'],index=1 if r.get('locacao_id') else 0,horizontal=True,key=prefixo+'responsavel')
+    if responsavel=='LOCADORA':
+        return None,0,None,True
+    elegiveis={l['id']:l for l in locs if l['moto_id']==moto_id and l['status']!='CANCELADA' and l['inicio']<=str(abertura)}
+    if not elegiveis:
+        st.warning('NÃO HÁ CONTRATO VÁLIDO DESTE VEÍCULO PARA VINCULAR A DESPESA. ESCOLHA LOCADORA OU CADASTRE O CONTRATO.')
+        return None,0,None,False
+    opcoes=[None,*elegiveis]
+    inicial=r.get('locacao_id') if r.get('locacao_id') in elegiveis else None
+    li=st.selectbox('LOCATÁRIO / CONTRATO RESPONSÁVEL *',opcoes,index=opcoes.index(inicial),format_func=lambda x:'SELECIONE O LOCATÁRIO' if x is None else f"{locacao_desc(elegiveis[x])} | INÍCIO {br(elegiveis[x]['inicio'])} | DEVOLUÇÃO {br(elegiveis[x]['fim']) or '—'}",key=prefixo+'locatario')
+    a,b=st.columns(2)
+    venda=a.number_input('VALOR DE VENDA AO LOCATÁRIO (R$)',min_value=0.0,max_value=20000000.0,value=r.get('valor_venda',0)/100,step=0.01,format='%.2f',key=prefixo+'venda')
+    venc=b.date_input('VENCIMENTO DA COBRANÇA',value=max(abertura,datas(r.get('vencimento_repasse')) or hoje()),min_value=abertura,format='DD/MM/YYYY',key=prefixo+'venc')
+    a,b=st.columns(2)
+    a.metric('MARGEM BRUTA PREVISTA',moeda(centavos(venda)-centavos(custo)))
+    b.metric('VALOR A COBRAR',moeda(centavos(venda)))
+    st.caption('O REPASSE SERÁ COBRADO SEPARADAMENTE DO ALUGUEL APÓS A CONCLUSÃO DA MANUTENÇÃO. CONFIRA O CONTRATO RESPONSÁVEL, INCLUSIVE EM DESPESAS APÓS A DEVOLUÇÃO.')
+    return li,centavos(venda),venc,li is not None and venda>0
+
+
+def filtros_manutencao(rows,prefixo):
+    a,b,c=st.columns(3)
+    termo=a.text_input('PESQUISAR PLACA, LOCATÁRIO OU DESCRIÇÃO',key=prefixo+'busca')
+    sit=b.selectbox('SITUAÇÃO DA MANUTENÇÃO',['TODAS','ABERTA','CONCLUÍDA'],key=prefixo+'sit')
+    resp=c.selectbox('RESPONSÁVEL',['TODOS','LOCADORA','LOCATÁRIO'],key=prefixo+'resp')
+    a,b=st.columns(2)
+    cat=a.selectbox('CATEGORIA',['TODAS',*CATEGORIAS_MANUTENCAO],key=prefixo+'cat')
+    cob=b.selectbox('SITUAÇÃO DA COBRANÇA',['TODAS','NÃO SE APLICA','AGUARDANDO CONCLUSÃO','A VENCER','VENCIDA','PARCIAL','PAGA'],key=prefixo+'cob')
+    return [r for r in busca(rows,termo,['placa','cliente','cpf','descricao','fornecedor','numero_contrato']) if (sit=='TODAS' or r['status']==sit) and (resp=='TODOS' or r['responsavel']==resp) and (cat=='TODAS' or r['categoria']==cat) and (cob=='TODAS' or r['situacao_cobranca']==cob)]
+
+
 def manutencao_page():
-    header('MANUTENÇÃO','ORDENS DE SERVIÇO E ACOMPANHAMENTO DOS CUSTOS DA FROTA.')
-    rows=db.manutencoes(); motos=db.frota()
-    t1,t2,t3=st.tabs(['ORDENS DE SERVIÇO','NOVA MANUTENÇÃO','CONCLUIR MANUTENÇÃO'])
+    header('MANUTENÇÃO','DESPESAS, ORDENS DE SERVIÇO, REPASSES E MARGENS DA FROTA.')
+    rows=db.manutencoes(); motos=db.frota(); locs=db.locacoes()
+    t1,t2,t3,t4=st.tabs(['CONSULTAR DESPESAS','CADASTRAR DESPESA / ORDEM','CONCLUIR MANUTENÇÃO','EDITAR DESPESA / REPASSE'])
     with t1:
-        a,b=st.columns(2); termo=a.text_input('PESQUISAR POR PLACA',key='busca_manut'); sit=b.selectbox('SITUAÇÃO',['TODAS','ABERTA','CONCLUÍDA']); tabela(manut_tab([r for r in busca(rows,termo,['placa','descricao','fornecedor']) if sit=='TODAS' or r['status']==sit]))
+        a,b=st.columns(2)
+        ini=a.date_input('DATA INICIAL DA DESPESA',value=None,format='DD/MM/YYYY',key='manut_ini')
+        fim=b.date_input('DATA FINAL DA DESPESA',value=None,format='DD/MM/YYYY',key='manut_fim')
+        if ini and fim and ini>fim:
+            st.error('A DATA INICIAL NÃO PODE SER POSTERIOR À DATA FINAL.')
+        else:
+            arr=filtros_manutencao([r for r in rows if (not ini or r['abertura']>=str(ini)) and (not fim or r['abertura']<=str(fim))],'manut_filtro_')
+            metricas_manutencao(arr)
+            tabela(manut_tab(arr),COLUNAS_DESPESAS)
+            st.download_button('EXPORTAR DESPESAS (CSV)',pd.DataFrame(manut_tab(arr),columns=COLUNAS_DESPESAS).to_csv(index=False,sep=';').encode('utf-8-sig'),file_name='despesas_manutencao.csv',mime='text/csv',key='csv_despesas')
     with t2:
-        m=select_reg('VEÍCULO',motos,lambda r:f"{r['placa']} — {r['modelo']} / {r['situacao']}",'manut_moto')
+        m=select_reg('VEÍCULO',motos,lambda r:f"{r['placa']} — {r['tipo_veiculo']} — {r['modelo']} / {r['situacao']}",'manut_moto')
         if m:
-            with st.form('manut_'+str(m['id']),clear_on_submit=True):
-                a,b,c=st.columns(3); data=a.date_input('DATA DE ABERTURA',value=hoje(),max_value=hoje(),format='DD/MM/YYYY'); km=b.number_input('KM',min_value=m['km'],value=m['km'],step=1); custo=c.number_input('CUSTO ESTIMADO (R$)',min_value=0.0,step=10.0,format='%.2f'); desc=st.text_area('SERVIÇO / DESCRIÇÃO *'); forn=st.text_input('OFICINA / PRESTADOR'); bloq=st.checkbox('BLOQUEAR MOTO PARA NOVAS LOCAÇÕES',value=m['situacao']!='ALUGADA'); salvar=st.form_submit_button('ABRIR ORDEM DE SERVIÇO',type='primary',width='stretch')
-            if salvar: op(lambda:db.abrir_manutencao(AUTOR,m['id'],data,km,desc,forn,centavos(custo),bloq),'ORDEM DE SERVIÇO ABERTA COM SUCESSO.')
+            prefixo=f'nova_despesa_{m["id"]}_'
+            concluida=st.radio('TIPO DE LANÇAMENTO',['DESPESA REALIZADA','ORDEM DE SERVIÇO EM ABERTO'],horizontal=True,key=prefixo+'tipo')=='DESPESA REALIZADA'
+            a,b,c=st.columns(3)
+            data=a.date_input('DATA DA DESPESA / ABERTURA',value=hoje(),max_value=hoje(),format='DD/MM/YYYY',key=prefixo+'data')
+            km=b.number_input('KM DO VEÍCULO',min_value=0 if concluida else m['km'],value=m['km'],step=1,key=prefixo+'km')
+            cat=c.selectbox('CATEGORIA DA DESPESA',CATEGORIAS_MANUTENCAO,index=len(CATEGORIAS_MANUTENCAO)-1,key=prefixo+'cat')
+            desc=st.text_area('SERVIÇO / DESCRIÇÃO *',key=prefixo+'desc',max_chars=600)
+            a,b=st.columns(2)
+            forn=a.text_input('OFICINA / PRESTADOR',key=prefixo+'forn')
+            custo=b.number_input('VALOR DE CUSTO (R$)' if concluida else 'CUSTO ESTIMADO (R$)',min_value=0.0,max_value=20000000.0,step=0.01,format='%.2f',key=prefixo+'custo')
+            li,venda,venc,valido=campos_repasse(m['id'],data,locs,custo,prefixo)
+            bloqueia=st.checkbox('BLOQUEAR VEÍCULO PARA NOVAS LOCAÇÕES',value=m['situacao']!='ALUGADA',key=prefixo+'bloq') if not concluida else False
+            if st.button('SALVAR DESPESA' if concluida else 'ABRIR ORDEM DE SERVIÇO',disabled=not valido,type='primary',width='stretch',key=prefixo+'salvar'):
+                def criar():
+                    db.abrir_manutencao(AUTOR,m['id'],data,km,desc,forn,centavos(custo),bloqueia,categoria=cat,locacao_id=li,valor_venda=venda,vencimento=venc,concluir=concluida)
+                    for key in list(st.session_state):
+                        if key.startswith(prefixo): st.session_state.pop(key,None)
+                op(criar,'DESPESA SALVA COM SUCESSO.' if concluida else 'ORDEM DE SERVIÇO ABERTA COM SUCESSO.')
         else: st.info('CADASTRE UM VEÍCULO PRIMEIRO.')
     with t3:
         r=select_reg('ORDEM ABERTA',[r for r in rows if r['status']=='ABERTA'],lambda r:f"#{r['id']} — {r['placa']} — {r['descricao']}",'fecha_manut')
         if r:
+            if r['locacao_id']: st.info(f"REPASSE AO LOCATÁRIO {r['cliente']}: {moeda(r['valor_venda'])}. A COBRANÇA FICARÁ DISPONÍVEL NO FINANCEIRO AO CONCLUIR.")
             with st.form('fecha_form_'+str(r['id'])):
-                a,b=st.columns(2); data=a.date_input('DATA DA CONCLUSÃO',value=hoje(),min_value=datas(r['abertura']),max_value=hoje(),format='DD/MM/YYYY'); custo=b.number_input('CUSTO FINAL (R$)',min_value=0.0,value=r['custo']/100,step=10.0,format='%.2f'); salvar=st.form_submit_button('CONCLUIR ORDEM DE SERVIÇO',type='primary',width='stretch')
+                a,b=st.columns(2); data=a.date_input('DATA DA CONCLUSÃO',value=hoje(),min_value=datas(r['abertura']),max_value=hoje(),format='DD/MM/YYYY'); custo=b.number_input('CUSTO FINAL (R$)',min_value=0.0,value=r['custo']/100,step=0.01,format='%.2f'); salvar=st.form_submit_button('CONCLUIR ORDEM DE SERVIÇO',type='primary',width='stretch')
             if salvar: op(lambda:db.fechar_manutencao(AUTOR,r['id'],data,centavos(custo)),'MANUTENÇÃO CONCLUÍDA. FROTA ATUALIZADA.')
         else: st.info('NENHUMA ORDEM DE SERVIÇO ABERTA.')
+    with t4:
+        termo=st.text_input('LOCALIZAR DESPESA PARA EDIÇÃO',key='edit_manut_busca')
+        r=select_reg('DESPESA / ORDEM',busca(rows,termo,['placa','cliente','descricao','numero_contrato']),lambda x:f"#{x['id']} | {x['placa']} | {x['descricao']} | {br(x['abertura'])}",'editar_manut_sel')
+        if r:
+            prefixo=f'edit_despesa_{r["id"]}_'
+            if r['recebido']: st.info('HÁ RECEBIMENTOS ATIVOS. PARA ALTERAR O LOCATÁRIO OU O VALOR DE VENDA, ESTORNE-OS PRIMEIRO NO FINANCEIRO.')
+            a,b=st.columns(2)
+            cat=a.selectbox('CATEGORIA PARA EDIÇÃO',CATEGORIAS_MANUTENCAO,index=CATEGORIAS_MANUTENCAO.index(r['categoria']),key=prefixo+'cat')
+            custo=b.number_input('CUSTO ATUALIZADO (R$)',min_value=0.0,max_value=max(20000000.0,r['custo']/100),value=r['custo']/100,step=0.01,format='%.2f',key=prefixo+'custo')
+            desc=st.text_area('DESCRIÇÃO DA DESPESA',value=r['descricao'],key=prefixo+'desc')
+            forn=st.text_input('FORNECEDOR DA DESPESA',value=r['fornecedor'] or '',key=prefixo+'forn')
+            li,venda,venc,valido=campos_repasse(r['moto_id'],datas(r['abertura']),locs,custo,prefixo,r)
+            if st.button('SALVAR ALTERAÇÕES DA DESPESA',disabled=not valido,type='primary',width='stretch',key=prefixo+'salvar'):
+                op(lambda:db.editar_despesa_manutencao(AUTOR,r['id'],centavos(custo),cat,desc,forn,li,venda,venc),'DESPESA ATUALIZADA COM SUCESSO.')
+        else: st.info('NENHUMA DESPESA ENCONTRADA.')
 
 
 def multas_page():
@@ -975,7 +1125,7 @@ def oleo_page():
 
 def relatorios_page():
     header('RELATÓRIOS GERENCIAIS','CONSULTAS, FILTROS E EXPORTAÇÃO EM PDF OU CSV.')
-    tipo=st.selectbox('SELECIONE O RELATÓRIO',['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','MULTAS','VISTORIAS','TROCA DE ÓLEO','RESULTADO FINANCEIRO'])
+    tipo=st.selectbox('SELECIONE O RELATÓRIO',['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','RECEBIMENTOS DE MANUTENÇÃO','MULTAS','VISTORIAS','TROCA DE ÓLEO','RESULTADO FINANCEIRO'])
     cols=[]; res=[]; resumo=[]; nota=None
     if tipo=='FROTA':
         s=st.selectbox('SITUAÇÃO',['TODAS','DISPONÍVEL','ALUGADA','EM MANUTENÇÃO','INATIVA']); arr=[r for r in db.frota() if s=='TODAS' or r['situacao']==s]; res=motos_tab(arr); cols=['PLACA','TIPO','MARCA','MODELO','ANO','COR','KM','SITUAÇÃO']
@@ -995,7 +1145,15 @@ def relatorios_page():
         elif tipo=='RECEBIMENTOS':
             arr=[r for r in db.pagamentos() if dentro(r['data']) and not r['estornado']]; res=pag_tab(arr); cols=['COMPROVANTE','CONTRATO','PARCELA','LOCATÁRIO','PLACA','DATA','VALOR','FORMA','SITUAÇÃO']; resumo.append('TOTAL RECEBIDO: '+moeda(sum(r['valor'] for r in arr)))
         elif tipo=='MANUTENÇÃO':
-            arr=[r for r in db.manutencoes() if dentro(r['abertura'])]; res=manut_tab(arr); cols=['ORDEM','PLACA','ABERTURA','CONCLUSÃO','DESCRIÇÃO','FORNECEDOR','KM','CUSTO','SITUAÇÃO']; resumo.append('CUSTOS REGISTRADOS (INCLUINDO ESTIMATIVAS DE ORDENS ABERTAS): '+moeda(sum(r['custo'] for r in arr)))
+            arr=filtros_manutencao([r for r in db.manutencoes() if dentro(r['abertura'])],'rel_manut_')
+            res=manut_rel_tab(arr); cols=COLUNAS_REL_DESPESAS
+            t=resumo_manutencao(arr)
+            resumo.extend([f'{k}: {moeda(t[v])}' for k,v in [('CUSTO FINAL TOTAL','custo'),('CUSTO SEM REPASSE','custo_locadora'),('CUSTO DAS DESPESAS REPASSADAS','custo_repassado'),('VENDA TOTAL','venda'),('MARGEM BRUTA PREVISTA','margem'),('RECEBIDO','recebido'),('SALDO A RECEBER','saldo'),('RECEBIDO MENOS CUSTO DOS REPASSES','resultado_recebido'),('ESTIMATIVAS DE ORDENS ABERTAS','estimado')]])
+            nota='FILTRO PELA DATA DE ABERTURA. TOTAIS DE RECEBIMENTO E SALDO DAS DESPESAS FILTRADAS NA DATA DA CONSULTA. TOTAIS DE CUSTO FINAL, VENDA E MARGEM CONSIDERAM APENAS ORDENS CONCLUÍDAS.'
+        elif tipo=='RECEBIMENTOS DE MANUTENÇÃO':
+            termo=st.text_input('PESQUISAR LOCATÁRIO, PLACA OU CONTRATO',key='rel_pg_manut_busca')
+            arr=busca([r for r in db.pagamentos_manutencao() if dentro(r['data']) and not r['estornado']],termo,['cliente','cpf','placa','numero_contrato'])
+            res=pag_manut_tab(arr); cols=COLUNAS_PAG_MANUT; resumo.append('TOTAL RECEBIDO DE MANUTENÇÃO: '+moeda(sum(r['valor'] for r in arr)))
         elif tipo=='MULTAS':
             arr=[r for r in db.multas() if dentro(r['data_infracao'])]; res=multa_tab(arr); cols=['MULTA','PLACA','LOCATÁRIO','CONTRATO','INFRAÇÃO','VENCIMENTO','DESCRIÇÃO','VALOR','PAGO','REEMBOLSO','SITUAÇÃO']
         elif tipo=='VISTORIAS':
@@ -1003,14 +1161,14 @@ def relatorios_page():
             arr=db.vistorias(placa or None,None if t=='TODAS' else t,ini,fim); res=vistorias_tab(arr); cols=['VISTORIA','PLACA','TIPO','CONTRATO','DATA','HORA','VEÍCULO','KM','RESULTADO','ANEXOS','RESPONSÁVEL']
             nota='ESTE RELATÓRIO LISTA AS VISTORIAS E A QUANTIDADE DE ANEXOS. CONSULTE OS ARQUIVOS ORIGINAIS NO MÓDULO VISTORIAS.'
         elif tipo=='RESULTADO FINANCEIRO':
-            receb=sum(r['valor'] for r in db.pagamentos() if not r['estornado'] and dentro(r['data'])); manut=sum(r['custo'] for r in db.manutencoes() if r['status']=='CONCLUÍDA' and dentro(r['fechamento'])); multas=db.multas(); multa=sum(r['valor_pago'] for r in multas if dentro(r['data_pagamento'])); reemb=sum(r['reembolso'] for r in multas if dentro(r['data_reembolso'])); total=receb+reemb-manut-multa
-            a,b,c=st.columns(3); a.metric('ENTRADAS REGISTRADAS',moeda(receb+reemb)); b.metric('SAÍDAS REGISTRADAS',moeda(manut+multa)); c.metric('RESULTADO OPERACIONAL',moeda(total))
-            res=[{'MOVIMENTO':k,'VALOR':moeda(v)} for k,v in [('LOCAÇÕES RECEBIDAS',receb),('REEMBOLSOS DE MULTAS',reemb),('MANUTENÇÕES CONCLUÍDAS',-manut),('MULTAS PAGAS',-multa),('RESULTADO OPERACIONAL',total)]]; cols=['MOVIMENTO','VALOR']; nota='RESULTADO OPERACIONAL DOS LANÇAMENTOS REGISTRADOS: NÃO É LUCRO CONTÁBIL. NÃO INCLUI CAUÇÕES, TRIBUTOS, DEPRECIAÇÃO OU OUTRAS DESPESAS NÃO CADASTRADAS. MANUTENÇÕES SÃO CONSIDERADAS NA CONCLUSÃO, NÃO NECESSARIAMENTE NO PAGAMENTO.'
+            receb=sum(r['valor'] for r in db.pagamentos() if not r['estornado'] and dentro(r['data'])); manut=sum(r['custo'] for r in db.manutencoes() if r['status']=='CONCLUÍDA' and dentro(r['fechamento'])); multas=db.multas(); multa=sum(r['valor_pago'] for r in multas if dentro(r['data_pagamento'])); reemb=sum(r['reembolso'] for r in multas if dentro(r['data_reembolso'])); receb_manut=sum(r['valor'] for r in db.pagamentos_manutencao() if not r['estornado'] and dentro(r['data'])); total=receb+receb_manut+reemb-manut-multa
+            a,b,c=st.columns(3); a.metric('ENTRADAS REGISTRADAS',moeda(receb+receb_manut+reemb)); b.metric('SAÍDAS REGISTRADAS',moeda(manut+multa)); c.metric('RESULTADO OPERACIONAL',moeda(total))
+            res=[{'MOVIMENTO':k,'VALOR':moeda(v)} for k,v in [('LOCAÇÕES RECEBIDAS',receb),('RECEBIMENTOS DE MANUTENÇÃO',receb_manut),('REEMBOLSOS DE MULTAS',reemb),('MANUTENÇÕES CONCLUÍDAS',-manut),('MULTAS PAGAS',-multa),('RESULTADO OPERACIONAL',total)]]; cols=['MOVIMENTO','VALOR']; nota='RESULTADO OPERACIONAL DOS LANÇAMENTOS REGISTRADOS: NÃO É LUCRO CONTÁBIL. NÃO INCLUI CAUÇÕES, TRIBUTOS, DEPRECIAÇÃO OU OUTRAS DESPESAS NÃO CADASTRADAS. MANUTENÇÕES SÃO CONSIDERADAS NA CONCLUSÃO, NÃO NECESSARIAMENTE NO PAGAMENTO.'
     resumo.append(f'REGISTROS: {len(res)}')
     for s in resumo: st.caption(s)
     tabela(res,cols)
     if nota: st.info(nota)
-    exportar(tipo,res,cols,'relatorio_'+str(['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','MULTAS','VISTORIAS','TROCA DE ÓLEO','RESULTADO FINANCEIRO'].index(tipo)),resumo,nota)
+    exportar(tipo,res,cols,'relatorio_'+str(['FROTA','LOCATÁRIOS','CONTRATOS','PARCELAS E INADIMPLÊNCIA','RECEBIMENTOS','MANUTENÇÃO','RECEBIMENTOS DE MANUTENÇÃO','MULTAS','VISTORIAS','TROCA DE ÓLEO','RESULTADO FINANCEIRO'].index(tipo)),resumo,nota,csv_colunas=COLUNAS_DESPESAS if tipo=='MANUTENÇÃO' else None)
 
 
 def usuarios_page():
@@ -1045,7 +1203,7 @@ with st.sidebar:
     st.markdown(f'**{usuario["nome"]}**')
     st.caption(usuario['perfil'])
     if st.button('SAIR',width='stretch'): st.session_state.clear(); st.rerun()
-    st.caption('SUPERA RENT • V4.3')
+    st.caption('SUPERA RENT • V4.4')
 
 if msg:=st.session_state.pop('flash',None): st.success(msg)
 paginas[st.session_state.pagina]()
